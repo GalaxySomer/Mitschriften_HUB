@@ -419,7 +419,26 @@ function checkPw(id, pw) {
   if (t.n >= 5) { t.until = Date.now() + 30000; t.n = 0; return { ok: false, wrong: true, wait: 30 }; }
   return { ok: false, wrong: true };
 }
-ipcMain.handle("hub:settings", (e, id) => { const c = appCfg(id); return { design: c.design === "modern" ? "modern" : "classic", password: !!c.pw }; });
+ipcMain.handle("hub:settings", (e, id) => { const c = appCfg(id); return { design: c.design === "modern" ? "modern" : "classic", password: !!c.pw, options: appOptions(id) }; });
+/* ---------- Eigene Einstellungen einer App (ab 2.5.1) ----------
+   Eine App beschreibt sie in features.json unter "settings" (→ Manifest): [{ id, title, desc, default, choices: [{ id, name, desc, preview }] }].
+   Der HUB zeigt sie unter Einstellungen, speichert die Wahl in hub.json (apps.<id>.options) und gibt sie der App über hubApp. */
+function appSettings(id) { try { const st = inst(id).state(); return st && Array.isArray(st.manifest.settings) ? st.manifest.settings : []; } catch (e) { return []; } }
+function appOptions(id) {
+  const saved = appCfg(id).options || {}, out = {};
+  for (const s of appSettings(id)) { const ok = (s.choices || []).some(c => c.id === saved[s.id]); out[s.id] = ok ? saved[s.id] : s.default; }
+  return out;
+}
+ipcMain.handle("hub:setOption", (e, id, key, val) => {
+  const s = appSettings(id).find(x => x.id === key);
+  if (!s || !(s.choices || []).some(c => c.id === val)) return { ok: false, error: "Unbekannte Einstellung." };
+  setAppCfg(id, { options: Object.assign({}, appCfg(id).options, { [key]: val }) });
+  const r = runs.get(id);
+  if (r && !r.win.isDestroyed()) r.win.webContents.send("app:options", appOptions(id));   // läuft die App, sofort umschalten
+  return { ok: true, options: appOptions(id) };
+});
+ipcMain.on("app:options", e => { const a = appOf(e.sender); e.returnValue = a ? appOptions(a.id) : {}; });
+ipcMain.on("app:openSettings", e => { const a = appOf(e.sender); if (a) showHub({ view: "app", id: a.id, tab: "settings" }); });
 ipcMain.handle("hub:setDesign", (e, id, design) => { setAppCfg(id, { design: design === "modern" ? "modern" : "classic" }); return { ok: true }; });
 ipcMain.handle("hub:setPassword", (e, id, oldPw, newPw) => {
   if (appCfg(id).pw) { const v = checkPw(id, oldPw || ""); if (!v.ok) return { ok: false, error: v.wait ? "Zu viele Fehlversuche. Bitte " + v.wait + " Sekunden warten." : "Das aktuelle Passwort stimmt nicht." }; }
@@ -721,9 +740,27 @@ const PKG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(\[[A-Za-z0-9,._-]{1,80}\])?((==|>=
 ipcMain.handle("py:pip", pyCall(async (e, cmd, names, opts) => {
   const root = pyRoot(e), wc = e.sender;
   names = (Array.isArray(names) ? names : []).map(String);
+  // Programmierer-Modus von Codia: pip freeze, veraltete Pakete, Installation aus einer requirements-Datei im Ordner
+  if (cmd === "freeze" || cmd === "outdated") {
+    let out = "";
+    const args = cmd === "freeze" ? ["freeze", "--exclude-editable"] : ["list", "--outdated", "--format=json"];
+    if (cmd === "outdated") pySend(wc, "py:log", "> pip " + args.join(" ") + "\n");
+    const code = await pyEnv.pip(root, args, t => { out += t; if (cmd === "outdated" && !/^\s*\[/.test(t)) pySend(wc, "py:log", t); });
+    if (cmd === "freeze") return { code, text: out.split(/\r?\n/).filter(l => /^[A-Za-z0-9][^\s]*(==| @ )/.test(l)).join("\n") + "\n" };
+    const line = out.split(/\r?\n/).find(l => /^\s*\[/.test(l));
+    let list = []; try { list = JSON.parse(line || "[]"); } catch (er) { }
+    return { code, list: list.map(p => ({ name: String(p.name), version: String(p.version), latest: String(p.latest_version) })) };
+  }
+  if (cmd === "requirements") {
+    const rel = names[0] || "requirements.txt", f = path.resolve(root, rel);
+    if (!/\.(txt|in)$/i.test(f) || path.relative(root, f).startsWith("..") || path.isAbsolute(path.relative(root, f)) || !fs.existsSync(f)) throw new Error("Die Datei " + rel + " gibt es im Ordner nicht.");
+    const args = ["install", "-r", f];
+    pySend(wc, "py:log", "> pip install -r " + rel + "\n");
+    return { code: await pyEnv.pip(root, args, t => pySend(wc, "py:log", t)) };
+  }
   if (!names.length || names.some(n => !PKG.test(n))) throw new Error("Ungültiger Paketname.");
   let args;
-  if (cmd === "install") args = ["install", ...(opts && opts.upgrade ? ["--upgrade"] : []), ...names];
+  if (cmd === "install") args = ["install", ...(opts && opts.upgrade ? ["--upgrade"] : []), ...(opts && opts.force ? ["--force-reinstall"] : []), ...names];
   else if (cmd === "uninstall") args = ["uninstall", "-y", ...names];
   else throw new Error("Unbekannter pip-Befehl.");
   pySend(wc, "py:log", "> pip " + args.join(" ") + "\n");

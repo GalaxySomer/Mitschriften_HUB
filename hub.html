@@ -372,6 +372,7 @@ function rowHtml(a) {
 }
 const hhmm = t => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
 function render() {
+  reportUpdates();
   $("hubVer").textContent = "HUB " + HUBV;
   $("checkState").innerHTML = Object.values(checking).some(Boolean) || selfChecking ? '<span class="spin"></span> prüft …' : lastCheck ? "✓ geprüft " + hhmm(lastCheck) : "";
   const ups = APPS.filter(hasUpdate), nUp = ups.length + (selfUp() ? 1 : 0);
@@ -700,15 +701,26 @@ async function loadCatalog() {
   APPS.forEach(a => { if (!sel[a.id]) sel[a.id] = a.installed ? new Set(a.installed.features) : new Set(); if (!S[a.id]) hub.settings(a.id).then(v => { S[a.id] = v; }); });
   render();
 }
-// Updates prüft der HUB von selbst: beim Start, alle 30 Minuten und wenn man ihn nach längerer Zeit wieder öffnet
+// gefundene Updates an den Hauptprozess melden (Benachrichtigung, Infobereich, App-Umschalter), nur bei Änderungen
+let lastReport = "";
+function reportUpdates() {
+  const u = { hub: selfUp() ? SELF.latest : false, apps: APPS.filter(hasUpdate).map(a => ({ id: a.id, version: R[a.id].update.version })) };
+  const k = JSON.stringify(u);
+  if (k !== lastReport) { lastReport = k; hub.updates(u).catch(() => {}); }
+}
+// Updates prüft der HUB von selbst: beim Start, alle 5 Minuten (auch im Hintergrund) und sobald man den HUB
+// oder eine App wieder nach vorne holt (frühestens 1 Minute nach der letzten Prüfung)
 const checkAll = () => checkRun || (checkRun = (async () => {
   try { await loadCatalog(); await Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]); lastCheck = Date.now(); }
-  finally { checkRun = null; render(); }
+  finally {
+    checkRun = null; render();
+  }
 })());
-setInterval(() => checkAll(), 30 * 60 * 1000);
-const checkIfStale = () => { if (Date.now() - lastCheck > 10 * 60 * 1000) checkAll(); };
+setInterval(() => checkAll(), 5 * 60 * 1000);
+const checkIfStale = () => { if (Date.now() - lastCheck > 60 * 1000) checkAll(); };
 window.addEventListener("focus", checkIfStale);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkIfStale(); });
+hub.onPoke(checkIfStale);
 
 /* ---------- laufende Apps und Hintergrundbetrieb ---------- */
 hub.onRunning(list => { RUN = new Set(list); render(); });

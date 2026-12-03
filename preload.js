@@ -29,6 +29,77 @@ contextBridge.exposeInMainWorld("hubLink", {
   installed: id => ipcRenderer.sendSync("link:installed", id),
   running: () => ipcRenderer.sendSync("link:running")
 });
+// App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
+// Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.
+contextBridge.exposeInMainWorld("hubNav", {
+  list: () => ipcRenderer.sendSync("nav:list"),
+  open: id => ipcRenderer.send("nav:open", String(id))
+});
+const SWITCHER_CSS = `
+:host { display: inline-flex; position: relative; vertical-align: middle; font: 13.5px "Segoe UI", system-ui, -apple-system, sans-serif; }
+button { font: inherit; cursor: pointer; }
+.btn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 9px; background: transparent; color: inherit; padding: 0; position: relative; }
+.btn:hover, .btn.open { background: rgba(120, 130, 160, .16); }
+.btn svg { width: 18px; height: 18px; opacity: .8; }
+.btn .dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 2px #fff; }
+.pop { position: absolute; top: calc(100% + 8px); left: 0; z-index: 2147483000; width: 270px; padding: 6px; background: #fff; color: #1d2433; border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, .22), 0 0 0 1px rgba(15, 23, 42, .06); animation: in .14s ease-out; }
+@keyframes in { from { opacity: 0; transform: translateY(-4px); } }
+.head { padding: 6px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8a93a6; }
+.it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 9px; background: none; color: inherit; text-align: left; }
+.it:hover:not([disabled]) { background: #f1f3f8; }
+.it[disabled] { cursor: default; }
+.it img, .it .hubic { width: 28px; height: 28px; border-radius: 7px; flex: none; }
+.it .hubic { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 6px; box-sizing: border-box; background: #1d2433; }
+.it .hubic i { border-radius: 2px; } .it .hubic i:nth-child(1) { background: #7c8cff; } .it .hubic i:nth-child(2) { background: #2dd4bf; } .it .hubic i:nth-child(3) { background: #f472b6; } .it .hubic i:nth-child(4) { background: #fbbf24; }
+.it b { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { font-size: 11.5px; color: #8a93a6; white-space: nowrap; }
+.tag.run::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #22c55e; margin-right: 5px; vertical-align: 1px; }
+.tag.upd { color: #b45309; background: #fef3c7; padding: 2px 7px; border-radius: 99px; font-weight: 600; }
+.sep { height: 1px; background: #eceef3; margin: 5px 6px; }
+`;
+function mountSwitcher() {
+  const host = document.getElementById("hub-switcher");
+  if (!host || host.shadowRoot) return;
+  const root = host.attachShadow({ mode: "open" });
+  host.classList.add("on");
+  root.innerHTML = '<style>' + SWITCHER_CSS + '</style><button class="btn" title="Zu einer anderen App wechseln" aria-haspopup="true">' +
+    '<svg viewBox="0 0 18 18" fill="currentColor"><rect x="1" y="1" width="6.5" height="6.5" rx="2"/><rect x="10.5" y="1" width="6.5" height="6.5" rx="2"/><rect x="1" y="10.5" width="6.5" height="6.5" rx="2"/><rect x="10.5" y="10.5" width="6.5" height="6.5" rx="2"/></svg></button>';
+  const btn = root.querySelector(".btn");
+  let pop = null;
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const close = () => { if (pop) { pop.remove(); pop = null; btn.classList.remove("open"); } };
+  const dot = () => { let d = { apps: [] }; try { d = ipcRenderer.sendSync("nav:list"); } catch (e) {} const on = d.hubUpdate || d.apps.some(a => a.update); let el = btn.querySelector(".dot"); if (on && !el) btn.insertAdjacentHTML("beforeend", '<span class="dot"></span>'); else if (!on && el) el.remove(); };
+  btn.onclick = e => {
+    e.stopPropagation();
+    if (pop) return close();
+    const d = ipcRenderer.sendSync("nav:list");
+    const upd = d.apps.filter(a => a.update).length + (d.hubUpdate ? 1 : 0);
+    pop = document.createElement("div");
+    pop.className = "pop";
+    pop.innerHTML = '<div class="head">Apps</div>' + d.apps.map(a =>
+      '<button class="it" data-id="' + esc(a.id) + '"' + (a.current ? " disabled" : "") + '><img src="' + esc(a.icon) + '" alt=""><b>' + esc(a.name) + "</b>" +
+      (a.update ? '<span class="tag upd">Update</span>' : a.current ? '<span class="tag">Geöffnet</span>' : a.running ? '<span class="tag run">Läuft</span>' : "") + "</button>").join("") +
+      '<div class="sep"></div><button class="it" data-id="' + (upd ? "updates" : "hub") + '"><span class="hubic"><i></i><i></i><i></i><i></i></span><b>HUB öffnen</b>' +
+      (upd ? '<span class="tag upd">' + (upd === 1 ? "1 Update" : upd + " Updates") + "</span>" : "") + "</button>";
+    pop.onclick = ev => { const it = ev.target.closest(".it"); if (!it || it.disabled) return; close(); ipcRenderer.send("nav:open", it.dataset.id); };
+    root.appendChild(pop);
+    btn.classList.add("open");
+    // nicht über den rechten Fensterrand hinaus
+    const r = pop.getBoundingClientRect();
+    if (r.right > window.innerWidth - 8) pop.style.left = (window.innerWidth - 8 - r.right) + "px";
+  };
+  document.addEventListener("mousedown", e => { if (pop && !e.composedPath().includes(host)) close(); }, true);
+  document.addEventListener("keydown", e => { if (e.key === "Escape") close(); }, true);
+  window.addEventListener("blur", close);
+  ipcRenderer.on("nav:changed", dot);
+  dot();
+}
+window.addEventListener("DOMContentLoaded", () => {
+  mountSwitcher();
+  // falls die App ihre Kopfzeile erst später baut
+  if (!document.getElementById("hub-switcher")) { const mo = new MutationObserver(() => { if (document.getElementById("hub-switcher")) { mo.disconnect(); mountSwitcher(); } }); mo.observe(document.documentElement, { childList: true, subtree: true }); setTimeout(() => mo.disconnect(), 15000); }
+});
 ipcRenderer.on("fkey", (e, k) => window.dispatchEvent(new CustomEvent("app-fkey", { detail: String(k) })));
 // window.prompt und window.print im Programm ersetzen, alles andere bleibt wie im Browser
 webFrame.executeJavaScript(`(() => {

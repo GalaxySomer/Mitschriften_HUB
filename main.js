@@ -716,8 +716,6 @@ ipcMain.handle("print-pdf", async (event, title) => {
   return true;
 });
 
-// Flashen auf den echten Arduino mit avrdude aus dem Feature „AVR-Assembler & Arduino“
-const avrDir = () => path.join(installDir("skriva"), "features", "avr", "tools");
 /* ================= Python für Apps (Codia, Skriva) =================
    Python läuft lokal in einer Umgebung (.venv) im Ordner der App, ohne Internet. Fehlt Python auf dem PC,
    lädt der HUB einmalig ein eigenes (python-build-standalone) nach %LOCALAPPDATA%\HUB\python. */
@@ -840,44 +838,48 @@ ipcMain.handle("py:revealEnv", pyCall(async e => { const d = pyEnv.envDir(pyRoot
 app.on("web-contents-created", (ev, wc) => { const wid = wc.id; wc.once("destroyed", () => { for (const r of pyRuns.values()) if (r.wcId === wid) pyKill(r); }); });
 app.on("will-quit", () => { for (const r of pyRuns.values()) pyKill(r); });
 
-ipcMain.handle("avr-ports", () => new Promise(res => {
-  if (process.platform !== "win32") return res([]);
-  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | ForEach-Object { $_.Name }";
-  execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { windowsHide: true, timeout: 10000 }, (err, out) => {
-    const list = String(out || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean)
-      .map(n => ({ port: ((/\((COM\d+)\)/i.exec(n) || [])[1] || "").toUpperCase(), name: n })).filter(x => x.port);
-    if (list.length) return res(list);
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[System.IO.Ports.SerialPort]::GetPortNames()"], { windowsHide: true, timeout: 8000 }, (e2, o2) =>
-      res(String(o2 || "").split(/\r?\n/).map(x => x.trim().toUpperCase()).filter(x => /^COM\d+$/.test(x)).map(p => ({ port: p, name: p }))));
+/* ================= Arduino für Apps (Assemblix, ältere Skriva-Versionen) =================
+   Anschlüsse finden, Board prüfen, hochladen (avrdude aus dem Werkzeugordner der App) und serielle Verbindung. Siehe lib/arduino.js */
+const Ard = require("./lib/arduino");
+// avrdude: zuerst aus der App selbst (features/*/tools), dann aus Assemblix, dann aus Skriva (Feature „avr“ bis Skriva 2.6)
+function avrTool(wc) {
+  const dirs = [], add = id => { const d = path.join(installDir(id), "features"); try { for (const f of fs.readdirSync(d)) dirs.push(path.join(d, f, "tools")); } catch (e) {} };
+  const a = appOf(wc);
+  if (a) add(a.id);
+  ["assemblix", "skriva"].forEach(id => { if (!a || a.id !== id) add(id); });
+  return Ard.avrdude(dirs);
+}
+const ardSend = (wc, ch, v) => { if (wc && !wc.isDestroyed()) wc.send(ch, v); };
+const ardCall = fn => async (e, ...a) => { try { return { ok: true, v: await fn(e, ...a) }; } catch (er) { return { ok: false, error: String(er && er.message || er) }; } };
+let ardBusy = null;   // avrdude läuft (nur einmal gleichzeitig)
+const ardOnce = async (what, fn) => { if (ardBusy) throw new Error("Der Arduino ist gerade beschäftigt (" + ardBusy + ")."); ardBusy = what; try { return await fn(); } finally { ardBusy = null; } };
+const serials = new Map();   // Verbindungs-ID → { s, wcId, port }
+const portBusy = port => [...serials.values()].some(x => x.port.toUpperCase() === String(port).toUpperCase());
+ipcMain.handle("ard:ports", ardCall(() => Ard.ports()));
+ipcMain.handle("ard:check", ardCall((e, o) => { if (portBusy(o && o.port)) throw new Error("Der Anschluss ist gerade offen (serieller Monitor)."); return ardOnce("Prüfen", () => Ard.check(o, avrTool(e.sender), t => ardSend(e.sender, "ard:log", t))); }));
+ipcMain.handle("ard:flash", ardCall((e, o) => { if (portBusy(o && o.port)) throw new Error("Der Anschluss ist gerade offen (serieller Monitor). Bitte zuerst trennen."); return ardOnce("Hochladen", () => Ard.flash(o, avrTool(e.sender), t => ardSend(e.sender, "ard:log", t))); }));
+ipcMain.handle("ard:tool", ardCall(e => { const t = avrTool(e.sender); return t ? { exe: t.exe } : null; }));
+ipcMain.handle("serial:open", ardCall((e, o) => {
+  const wc = e.sender, id = crypto.randomBytes(6).toString("hex");
+  if (portBusy(o && o.port)) throw new Error("Der Anschluss ist schon offen.");
+  if (ardBusy) throw new Error("Der Arduino ist gerade beschäftigt (" + ardBusy + ").");
+  const s = Ard.openSerial(o, ev => {
+    if (ev.kind === "close") serials.delete(id);
+    ardSend(wc, "serial:event", { id, kind: ev.kind, data: ev.data ? ev.data.toString("latin1") : undefined, text: ev.text });
   });
+  serials.set(id, { s, wcId: wc.id, port: String(o.port) });
+  return id;
 }));
-ipcMain.handle("avr-flash", (event, o) => new Promise(res => {
-  const wc = event.sender;
-  o = o || {};
-  const port = String(o.port || ""), baud = parseInt(o.baud, 10), prog = String(o.prog || "arduino"), part = String(o.part || "m328p");
-  if (!/^COM\d{1,3}$/i.test(port) || !(baud > 0 && baud <= 2000000) || !/^[\w-]{1,30}$/.test(prog) || !/^[\w]{1,20}$/.test(part)) return res({ code: -1, log: "Ungültige Einstellungen.\n" });
-  const hex = String(o.hex || "");
-  if (!/^:[0-9A-F]/i.test(hex)) return res({ code: -1, log: "Keine gültige HEX-Datei.\n" });
-  const exe = path.join(avrDir(), "avrdude.exe"), conf = path.join(avrDir(), "avrdude.conf");
-  if (!fs.existsSync(exe)) return res({ code: -1, log: "avrdude.exe fehlt (" + exe + ")\n" });
-  const dir = path.join(os.tmpdir(), "mitschriften-avr");
-  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "programm.hex"), hex); } catch (e) { return res({ code: -1, log: "HEX-Datei konnte nicht geschrieben werden: " + e.message + "\n" }); }
-  const args = ["-C", conf, "-p", part, "-c", prog, "-P", port, "-b", String(baud), "-U", "flash:w:programm.hex:i"];
-  let log = "", done = false;
-  const send = t => { log += t; if (!wc.isDestroyed()) wc.send("avr-log", t); };
-  let ch;
-  try { ch = spawn(exe, args, { cwd: dir, windowsHide: true }); } catch (e) { return res({ code: -1, log: "avrdude ließ sich nicht starten: " + e.message + "\n" }); }
-  const timer = setTimeout(() => { send("\nAbgebrochen: keine Antwort nach 90 Sekunden.\n"); try { ch.kill(); } catch (e) {} }, 90000);
-  ch.stdout.on("data", d => send(d.toString("latin1")));
-  ch.stderr.on("data", d => send(d.toString("latin1")));
-  const fin = code => {
-    if (done) return; done = true; clearTimeout(timer);
-    try { fs.writeFileSync(path.join(dir, "logfile.txt"), log); } catch (e) {}
-    res({ code, log: "" });
-  };
-  ch.on("error", e => { send("avrdude ließ sich nicht starten: " + e.message + "\n"); fin(-1); });
-  ch.on("close", code => fin(code == null ? -1 : code));
-}));
+ipcMain.handle("serial:write", (e, id, text) => { const r = serials.get(id); if (!r || r.wcId !== e.sender.id) return false; r.s.write(Buffer.from(String(text), "latin1")); return true; });
+ipcMain.handle("serial:close", (e, id) => { const r = serials.get(id); if (!r || r.wcId !== e.sender.id) return false; serials.delete(id); r.s.close(); return true; });
+app.on("web-contents-created", (ev, wc) => { const wid = wc.id; wc.once("destroyed", () => { for (const [id, r] of serials) if (r.wcId === wid) { serials.delete(id); r.s.close(); } }); });
+app.on("will-quit", () => { for (const r of serials.values()) r.s.close(); });
+// ältere Skriva-Versionen (Feature „avr“ bis 2.6.1) benutzen noch diese beiden Aufrufe
+ipcMain.handle("avr-ports", async () => { try { return (await Ard.ports()).map(p => ({ port: p.port, name: p.name })); } catch (e) { return []; } });
+ipcMain.handle("avr-flash", async (event, o) => {
+  try { return await ardOnce("Flashen", () => Ard.flash(o, avrTool(event.sender), t => ardSend(event.sender, "avr-log", t))).then(r => ({ code: r.code, log: "" })); }
+  catch (e) { return { code: -1, log: String(e.message || e) + "\n" }; }
+});
 
 // HUB.exe erneut gestartet: den laufenden HUB zeigen statt einen zweiten zu öffnen
 app.on("second-instance", () => showHub());

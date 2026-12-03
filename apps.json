@@ -37,5 +37,22 @@
    "svg": "app/core/assets/codia.svg",
    "png": "app/core/assets/codia.png"
   }
+ },
+ {
+  "id": "assemblix",
+  "name": "Assemblix",
+  "tagline": "AVR-Assembler für den Arduino – simulieren mit Schaltung, Bauteile per Scan erkennen und auf den echten Arduino laden",
+  "category": "Programmieren",
+  "repo": "GalaxySomer/Assemblix",
+  "branch": "main",
+  "color": "#12a46a",
+  "color2": "#0b7ea8",
+  "designs": false,
+  "folderFrom": "skriva",
+  "minHub": "2.6.0",
+  "icon": {
+   "svg": "app/core/assets/assemblix.svg",
+   "png": "app/core/assets/assemblix.png"
+  }
  }
 ]

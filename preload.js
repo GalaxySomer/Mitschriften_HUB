@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld("hubLink", {
   onSourceClosed: fn => ipcRenderer.on("link:source-closed", (e, ids) => fn(ids)),
   ready: () => ipcRenderer.send("link:ready"),
   reply: (job, block, error) => ipcRenderer.invoke("link:reply", job, block, error || null),
+  // Quelle → Ziel: Block hat sich in der Quelle geändert (Live in beide Richtungen, ab HUB 2.5.0)
+  update: (job, payload) => ipcRenderer.invoke("link:update", job, payload),
+  onUpdate: fn => ipcRenderer.on("link:update", (e, u) => fn(u)),
   // Drag & Drop zwischen den App-Fenstern (Ersatzweg, falls das Betriebssystem Daten unterwegs verliert)
   dragging: json => ipcRenderer.send("link:drag", json),
   takeDrag: () => ipcRenderer.sendSync("link:take-drag"),
@@ -43,6 +46,22 @@ contextBridge.exposeInMainWorld("hubFs", {
   remove: parts => fsc("fs:remove", parts),
   move: (from, to) => fsc("fs:move", from, to),
   reveal: parts => fsc("fs:reveal", parts)
+});
+// Python lokal (ab HUB 2.5.0): Umgebung .venv im Ordner der App, pip, Skripte starten. Siehe main.js „Python für Apps“
+const pyc = (ch, ...a) => ipcRenderer.invoke(ch, ...a).then(r => { if (r && r.ok) return r.v; throw new Error((r && r.error) || "Fehler"); });
+contextBridge.exposeInMainWorld("hubPy", {
+  status: () => pyc("py:status"),
+  setup: () => pyc("py:setup"),
+  pip: (cmd, names, opts) => pyc("py:pip", cmd, names, opts || null),
+  packages: () => pyc("py:packages"),
+  pureFiles: skip => pyc("py:pureFiles", skip || []),
+  run: o => pyc("py:run", o),
+  input: (id, text) => ipcRenderer.invoke("py:input", id, text),
+  stop: id => ipcRenderer.invoke("py:stop", id),
+  revealEnv: () => pyc("py:revealEnv"),
+  onEvent: fn => { const h = (e, v) => fn(v); ipcRenderer.on("py:event", h); return () => ipcRenderer.removeListener("py:event", h); },
+  onLog: fn => { const h = (e, v) => fn(String(v)); ipcRenderer.on("py:log", h); return () => ipcRenderer.removeListener("py:log", h); },
+  onProgress: fn => { const h = (e, v) => fn(v); ipcRenderer.on("py:progress", h); return () => ipcRenderer.removeListener("py:progress", h); }
 });
 // App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
 // Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.

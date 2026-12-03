@@ -127,6 +127,40 @@
   .banner.err { background: var(--err-soft); border: 1px solid #f2b8b0; color: var(--err); }
   .banner.ok { background: var(--ok-soft); border: 1px solid #b5e0c4; color: var(--ok); }
 
+  /* ---------- Hintergrund der Detailansicht: Farben und Muster der App, ruhig bewegt ---------- */
+  #dbg { position: sticky; top: 0; height: 100vh; margin-bottom: -100vh; overflow: hidden; pointer-events: none; z-index: 0; opacity: 0; transition: opacity .7s ease; }
+  main.detail #dbg { opacity: 1; }
+  main > .view { position: relative; z-index: 1; }
+  #dbg .b { position: absolute; border-radius: 50%; filter: blur(40px); will-change: transform; }
+  #dbg .b1 { width: 680px; height: 680px; left: -220px; top: -300px; background: radial-gradient(closest-side, var(--c1, #4f5dff), transparent); opacity: .22; animation: dbg1 42s ease-in-out infinite alternate; }
+  #dbg .b2 { width: 760px; height: 760px; right: -260px; top: -200px; background: radial-gradient(closest-side, var(--c2, #8a4dff), transparent); opacity: .18; animation: dbg2 54s ease-in-out infinite alternate; }
+  #dbg .b3 { width: 520px; height: 520px; left: 38%; top: 46%; background: radial-gradient(closest-side, var(--c1, #4f5dff), transparent); opacity: .08; animation: dbg3 64s ease-in-out infinite alternate; }
+  @keyframes dbg1 { to { transform: translate(90px, 60px) scale(1.08); } }
+  @keyframes dbg2 { to { transform: translate(-110px, 80px) scale(.94); } }
+  @keyframes dbg3 { to { transform: translate(-80px, -60px) scale(1.12); } }
+  /* Muster je App, nach unten ausgeblendet */
+  #dbg .pat { position: absolute; inset: 0; opacity: .55; -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0,0,0,.5) 35%, transparent 75%); mask-image: linear-gradient(to bottom, #000 0%, rgba(0,0,0,.5) 35%, transparent 75%);
+    background-image: radial-gradient(rgba(30, 36, 60, .10) 1px, transparent 1.3px); background-size: 22px 22px; }
+  /* Skriva: liniertes Heft mit Rand */
+  main[data-app="skriva"] #dbg .pat { background-image: linear-gradient(90deg, transparent 63px, rgba(240, 96, 120, .16) 63px 64px, transparent 64px), repeating-linear-gradient(to bottom, transparent 0 31px, rgba(80, 100, 200, .10) 31px 32px); background-size: auto; }
+  /* Diaplot: Millimeterpapier */
+  main[data-app="diaplot"] #dbg .pat { background-image: linear-gradient(rgba(20, 140, 150, .10) 1px, transparent 1px), linear-gradient(90deg, rgba(20, 140, 150, .10) 1px, transparent 1px), linear-gradient(rgba(20, 140, 150, .05) 1px, transparent 1px), linear-gradient(90deg, rgba(20, 140, 150, .05) 1px, transparent 1px);
+    background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px; }
+  main.detail .dhead { background: rgba(255,255,255,.82); backdrop-filter: blur(14px); }
+
+  /* ---------- App-Widgets: ruhige Endlos-Animation beim Überfahren ---------- */
+  .hero { transition: transform .5s cubic-bezier(.2,.7,.2,1), box-shadow .5s ease; }
+  .hero::before { content: ""; position: absolute; left: 50%; top: 50%; width: 140%; aspect-ratio: 1; translate: -50% -50%; pointer-events: none; z-index: 0;
+    background: conic-gradient(from 0deg, transparent 0deg, rgba(255,255,255,.16) 50deg, transparent 110deg, transparent 180deg, rgba(255,255,255,.10) 235deg, transparent 300deg);
+    filter: blur(36px); opacity: 0; transition: opacity 1s ease; animation: heroSpin 16s linear infinite; animation-play-state: paused; }
+  .hero:hover { transform: translateY(-2px); box-shadow: 0 18px 44px rgba(20, 24, 50, .22); }
+  .hero:hover::before { opacity: 1; animation-play-state: running; }
+  .hero img { animation: heroFloat 6s ease-in-out infinite; animation-play-state: paused; }
+  .hero:hover img { animation-play-state: running; }
+  @keyframes heroSpin { to { rotate: 360deg; } }
+  @keyframes heroFloat { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-7px) rotate(-2deg); } }
+  @media (prefers-reduced-motion: reduce) { #dbg .b, .hero::before, .hero img { animation: none !important; } .hero:hover { transform: none; } }
+
   /* App-Detail */
   .back { margin-bottom: 14px; }
   .dhead { display: flex; gap: 22px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px 24px; box-shadow: var(--shadow); }
@@ -228,6 +262,7 @@
   <div class="side-foot"><span id="hubVer">HUB</span><span id="checkState"></span></div>
 </aside>
 <main>
+  <div id="dbg" aria-hidden="true"><i class="b b1"></i><i class="b b2"></i><i class="b b3"></i><i class="pat"></i></div>
   <!-- Alle Apps -->
   <section class="view" id="v-apps">
     <div class="vhead"><div><h1>Alle Apps</h1><p>Installieren, aktualisieren und starten – direkt aus GitHub.</p></div></div>
@@ -497,7 +532,16 @@ function renderApp() {
 }
 
 /* ---------- Aktionen ---------- */
-function go(v, id) { view = v; if (id) cur = id; if (v === "app") tab = "features"; pwMode = null; delete $("dsgMsg").dataset.keep; $("pwMsg").textContent = ""; closeMenu(); render(); document.querySelector("main").scrollTop = 0; }
+// Hintergrund der Detailansicht in den Farben der App
+function setBg() {
+  const m = document.querySelector("main"), a = view === "app" && A(cur);
+  m.classList.toggle("detail", !!a);
+  if (!a) return;
+  m.dataset.app = a.id;
+  m.style.setProperty("--c1", a.color || "#4f5dff");
+  m.style.setProperty("--c2", a.color2 || a.color || "#8a4dff");
+}
+function go(v, id) { view = v; if (id) cur = id; if (v === "app") tab = "features"; pwMode = null; delete $("dsgMsg").dataset.keep; $("pwMsg").textContent = ""; closeMenu(); render(); setBg(); document.querySelector("main").scrollTop = 0; }
 function openMenu(btn, id) {
   const a = A(id), i = a.installed, m = $("menu");
   const items = [["detail", "Details & Features"], ...(running(a) ? [["focus", "Fenster anzeigen"], ["quit", a.name + " beenden"]] : []), ...(i ? [["settings", "App-Einstellungen"], ["dir", "Installationsordner öffnen"], ["repair", "Reparieren"]] : []), ["repo", "Auf GitHub ansehen"], ...(i ? [["-"], ["uninstall", "Deinstallieren", "danger"]] : [])];

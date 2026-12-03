@@ -15,5 +15,14 @@ contextBridge.exposeInMainWorld("hub", {
   setPassword: (id, oldPw, newPw) => ipcRenderer.invoke("hub:setPassword", id, oldPw, newPw),
   selfCheck: () => ipcRenderer.invoke("hub:selfCheck"),
   selfInstall: () => ipcRenderer.invoke("hub:selfInstall"),
-  onProgress: fn => ipcRenderer.on("hub:progress", (e, p) => fn(p))
+  onProgress: fn => ipcRenderer.on("hub:progress", (e, p) => fn(p)),
+  // laufende Apps und Hintergrundbetrieb
+  running: () => ipcRenderer.invoke("hub:running"),
+  focus: id => ipcRenderer.invoke("hub:focus", id),
+  quitApp: id => ipcRenderer.invoke("hub:quitApp", id),
+  prefs: () => ipcRenderer.invoke("hub:prefs"),
+  setPrefs: p => ipcRenderer.invoke("hub:setPrefs", p),
+  onRunning: fn => ipcRenderer.on("hub:running", (e, list) => fn(list)),
+  onPrefs: fn => ipcRenderer.on("hub:prefs", (e, p) => fn(p)),
+  onGoto: fn => ipcRenderer.on("hub:goto", (e, g) => fn(g))
 });

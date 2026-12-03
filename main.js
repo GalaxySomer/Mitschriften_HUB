@@ -1,7 +1,9 @@
-// HUB: installiert, aktualisiert und startet Apps aus GitHub (zurzeit Skriva).
+// HUB: installiert, aktualisiert und startet Apps aus GitHub (Skriva, Diaplot).
 // Jede App läuft nur über den HUB: Er setzt die installierten Features zusammen und öffnet sie in einem eigenen Fenster.
+// Der HUB merkt sich, welche Apps laufen (kein Doppelstart), läuft wie ein Spiele-Launcher im Infobereich weiter
+// und vermittelt zwischen den Apps (z. B. Grafik aus Skriva in Diaplot bearbeiten).
 "use strict";
-const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, screen } = require("electron");
+const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents } = require("electron");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { pathToFileURL } = require("url");
 const { spawn, execFile } = require("child_process");
@@ -12,6 +14,8 @@ const selfUpdate = require("./lib/selfupdate");
 const HUB_VERSION = require("./package.json").version;
 const APPS = require("./apps.json");          // Apps, die der HUB kennt
 const appById = id => APPS.find(a => a.id === id);
+const hostOf = a => a.host || a.id;            // Adresse app://<host>/ (Skriva behält „mitschriften“, damit gespeicherte Daten bleiben)
+const startHidden = process.argv.includes("--hidden");   // Autostart mit Windows: nur im Infobereich
 
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 // Datenordner wie beim bisherigen Programm: Einstellungen und „im Browser“ gespeicherte Mitschriften bleiben erhalten
@@ -61,19 +65,83 @@ async function httpStream(url, onChunk) {
 const inst = id => { const a = appById(id); return new Installer({ dir: installDir(id), repo: a.repo, branch: a.branch, fetch: httpGet, source: process.env.MITSCHRIFTEN_HUB_SOURCE || "" }); };
 
 /* ---------- Fenster ---------- */
-let hubWin = null, appWin = null, splashWin = null, runningApp = null;
+let hubWin = null, tray = null, quitting = false;
+const runs = new Map();     // laufende Apps: id → { app, win, ready }
+const wcApp = new Map();    // webContents-ID → App-ID (auch Unterfenster einer App)
 const icon = path.join(__dirname, "icon.png");
 const appIcon = a => path.join(__dirname, "assets", a.id + ".png");
-function createHub() {
+const bg = () => cfg().background !== false;              // im Infobereich weiterlaufen
+const hideOnLaunch = () => cfg().hideOnLaunch !== false;  // HUB nach dem Start einer App ausblenden
+function focusWin(w) { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+function createHub(show = true) {
   hubWin = new BrowserWindow({ width: 1120, height: 740, minWidth: 820, minHeight: 560, title: "HUB", icon, backgroundColor: "#f4f5f8", show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, "hub-preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   hubWin.setMenu(null);
-  hubWin.once("ready-to-show", () => hubWin.show());
-  hubWin.on("closed", () => { hubWin = null; if (!appWin && !splashWin) app.quit(); });
+  hubWin.once("ready-to-show", () => { if (show) hubWin.show(); });
+  // Schließen = in den Infobereich (wie bei Steam); Beenden über das Symbol im Infobereich
+  hubWin.on("close", e => {
+    if (quitting || !bg()) return;
+    e.preventDefault();
+    hubWin.hide();
+    if (!cfg().trayHint && tray && process.platform === "win32") {
+      setCfg({ trayHint: true });
+      try { tray.displayBalloon({ iconType: "info", title: "Der HUB läuft weiter", content: "Du findest ihn unten rechts im Infobereich. Dort kannst du Apps starten oder den HUB beenden." }); } catch (er) {}
+    }
+  });
+  hubWin.on("closed", () => { hubWin = null; maybeQuit(); });
   hubWin.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/i.test(url)) shell.openExternal(url); return { action: "deny" }; });
   hubWin.webContents.on("will-navigate", e => e.preventDefault());
   hubWin.loadFile(path.join(__dirname, "hub.html"));
 }
+function showHub(goto) {
+  if (!hubWin) createHub(true); else focusWin(hubWin);
+  if (goto) { const go = () => send("hub:goto", goto); if (hubWin.webContents.isLoading()) hubWin.webContents.once("did-finish-load", go); else go(); }
+}
+// ohne Hintergrundbetrieb: beenden, sobald kein Fenster mehr offen ist
+function maybeQuit() { if (!bg() && !hubWin && !runs.size) app.quit(); }
+
+/* ---------- Infobereich (Tray) ---------- */
+function autostart() { try { return app.getLoginItemSettings({ path: hubExe() || process.execPath, args: ["--hidden"] }).openAtLogin; } catch (e) { return false; } }
+function setAutostart(on) { try { app.setLoginItemSettings({ openAtLogin: !!on, path: hubExe() || process.execPath, args: ["--hidden"] }); } catch (e) {} }
+function createTray() {
+  const img = nativeImage.createFromPath(icon).resize({ width: 16, height: 16, quality: "best" });
+  tray = new Tray(img);
+  tray.on("click", () => showHub());
+  tray.on("double-click", () => showHub());
+  updateTray();
+}
+function updateTray() {
+  if (!tray) return;
+  const inst = APPS.filter(a => inst2(a.id));
+  const items = [{ label: "HUB öffnen", click: () => showHub() }, { type: "separator" }];
+  if (inst.length) inst.forEach(a => {
+    const on = runs.has(a.id);
+    items.push({ label: on ? "● " + a.name + " anzeigen" : a.name + " starten", icon: nativeImage.createFromPath(appIcon(a)).resize({ width: 16, height: 16 }), click: () => trayOpen(a.id) });
+    if (on) items.push({ label: "     " + a.name + " beenden", click: () => quitApp(a.id) });
+  });
+  else items.push({ label: "Noch keine Apps installiert", enabled: false });
+  items.push({ type: "separator" },
+    { label: "Im Hintergrund weiterlaufen", type: "checkbox", checked: bg(), click: m => { setCfg({ background: m.checked }); sendPrefs(); } },
+    { label: "Mit Windows starten", type: "checkbox", checked: autostart(), click: m => { setAutostart(m.checked); sendPrefs(); } },
+    { type: "separator" },
+    { label: "HUB beenden", click: () => quitAll() });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+  const names = [...runs.values()].map(r => r.app.name);
+  tray.setToolTip("HUB" + (names.length ? " – läuft: " + names.join(", ") : ""));
+}
+const inst2 = id => { try { return !!inst(id).state(); } catch (e) { return false; } };
+function trayOpen(id) {
+  const r = runs.get(id);
+  if (r) return focusWin(r.win);
+  const a = appById(id), st = inst(id).state();
+  if (!st) return showHub({ view: "app", id });
+  if (appCfg(id).pw || !inst(id).verify(st).ok) return showHub({ view: "app", id, lock: !!appCfg(id).pw });
+  launch(a, st);
+}
+function quitApp(id) { const r = runs.get(id); if (r && !r.win.isDestroyed()) r.win.close(); }
+function quitAll() { quitting = true; app.quit(); }
+function broadcastRunning() { send("hub:running", [...runs.keys()]); updateTray(); }
+const sendPrefs = () => send("hub:prefs", { background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" });
 
 /* ---------- Schnittstelle für die HUB-Oberfläche ---------- */
 const remoteCache = {};
@@ -96,6 +164,7 @@ ipcMain.handle("hub:remote", async (e, id) => {
 // mode: "install" (neu, neueste Version), "update" (installierte Features auf neueste Version), "features" (Features ändern)
 ipcMain.handle("hub:apply", async (e, { id, mode, features }) => {
   if (busy) return { ok: false, error: "Es läuft schon eine Installation." };
+  if (runs.has(id)) return { ok: false, running: true, error: appById(id).name + " ist gerade geöffnet." };
   busy = true;
   try {
     const I = inst(id), st = I.state();
@@ -106,6 +175,7 @@ ipcMain.handle("hub:apply", async (e, { id, mode, features }) => {
     const wanted = mode === "update" ? [...st.features, ...manifest.features.filter(f => f.required).map(f => f.id)].filter(x => manifest.features.some(f => f.id === x)) : features;
     const res = await I.apply({ manifest, ref, wanted, onProgress: p => send("hub:progress", Object.assign({ id }, p)) });
     delete remoteCache[id];
+    updateTray();
     return { ok: true, result: res, local: localInfo(id) };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err), local: localInfo(id) };
@@ -113,10 +183,12 @@ ipcMain.handle("hub:apply", async (e, { id, mode, features }) => {
 });
 ipcMain.handle("hub:uninstall", async (e, id) => {
   const a = appById(id);
+  if (runs.has(id)) return { ok: false, running: true, error: a.name + " ist gerade geöffnet." };
   const r = dialog.showMessageBoxSync(hubWin, { type: "warning", title: "HUB", buttons: ["Deinstallieren", "Abbrechen"], defaultId: 1, cancelId: 1, noLink: true,
     message: a.name + " wirklich deinstallieren?", detail: "Entfernt werden nur die Programmdateien. Deine Mitschriften, Ordner und Einstellungen bleiben erhalten." });
   if (r !== 0) return { ok: false, cancelled: true };
   inst(id).uninstallAll();
+  updateTray();
   return { ok: true, local: localInfo(id) };
 });
 ipcMain.handle("hub:chooseDir", async (e, id) => {
@@ -128,8 +200,28 @@ ipcMain.handle("hub:chooseDir", async (e, id) => {
 });
 ipcMain.handle("hub:openDir", (e, id) => { const d = installDir(id); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
 ipcMain.handle("hub:openUrl", (e, url) => { if (/^https:\/\/github\.com\//.test(url)) shell.openExternal(url); });
+// laufende Apps und Einstellungen des HUB
+ipcMain.handle("hub:running", () => [...runs.keys()]);
+ipcMain.handle("hub:focus", (e, id) => { const r = runs.get(id); if (r) focusWin(r.win); });
+ipcMain.handle("hub:quitApp", (e, id) => new Promise(res => {
+  const r = runs.get(id);
+  if (!r || r.win.isDestroyed()) return res(true);
+  r.win.once("closed", () => res(true));
+  r.win.close();
+  setTimeout(() => res(!runs.has(id)), 8000);   // falls die App das Schließen abbricht
+}));
+ipcMain.handle("hub:prefs", () => ({ background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" }));
+ipcMain.handle("hub:setPrefs", (e, p) => {
+  if ("background" in p) setCfg({ background: !!p.background });
+  if ("hideOnLaunch" in p) setCfg({ hideOnLaunch: !!p.hideOnLaunch });
+  if ("autostart" in p) setAutostart(p.autostart);
+  updateTray();
+  return { background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" };
+});
 ipcMain.handle("hub:launch", (e, id, password) => {
   const a = appById(id), I = inst(id), st = I.state();
+  // läuft schon: kein zweites Fenster, nur nach vorne holen
+  if (runs.has(id)) { focusWin(runs.get(id).win); return { ok: true, already: true }; }
   if (!st) return { ok: false, error: a.name + " ist noch nicht installiert." };
   const chk = I.verify(st);
   if (!chk.ok) return { ok: false, error: "Die Installation ist unvollständig (" + chk.broken.length + " Dateien fehlen). Bitte „Reparieren“ wählen.", broken: true };
@@ -139,6 +231,7 @@ ipcMain.handle("hub:launch", (e, id, password) => {
     if (!v.ok) return Object.assign({ ok: false, locked: true }, v);
   }
   launch(a, st);
+  updateTray();
   return { ok: true };
 });
 
@@ -209,75 +302,145 @@ ipcMain.handle("hub:setPassword", (e, id, oldPw, newPw) => {
   return { ok: true };
 });
 // Design für die laufende App (Skriva fragt beim Start danach und meldet Änderungen über 🎨 zurück)
-ipcMain.on("design-get", e => { e.returnValue = runningApp ? (appCfg(runningApp.id).design || null) : null; });
-ipcMain.on("design-set", (e, d) => { if (runningApp && (d === "modern" || d === "classic")) setAppCfg(runningApp.id, { design: d }); });
+const appOf = wc => appById(wcApp.get(wc.id)) || null;
+ipcMain.on("design-get", e => { const a = appOf(e.sender); e.returnValue = a ? (appCfg(a.id).design || null) : null; });
+ipcMain.on("design-set", (e, d) => { const a = appOf(e.sender); if (a && (d === "modern" || d === "classic")) setAppCfg(a.id, { design: d }); });
 
 /* ================= Startbildschirm und App-Fenster ================= */
 function showSplash(a, st) {
   const w = 520, h = 330;
-  splashWin = new BrowserWindow({ width: w, height: h, frame: false, resizable: false, movable: true, show: false, transparent: true, skipTaskbar: false,
+  const sp = new BrowserWindow({ width: w, height: h, frame: false, resizable: false, movable: true, show: false, transparent: true, skipTaskbar: false,
     title: a.name, icon: appIcon(a), alwaysOnTop: true, center: true, backgroundColor: "#00000000",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const logo = "data:image/svg+xml;base64," + fs.readFileSync(path.join(__dirname, "assets", a.id + ".svg")).toString("base64");
-  splashWin.loadFile(path.join(__dirname, "splash.html"), { query: { name: a.name, tag: a.tagline, v: st.version, repo: a.repo, logo, hub: HUB_VERSION } });
-  splashWin.once("ready-to-show", () => splashWin.show());
-  splashWin.on("closed", () => { splashWin = null; });
+  sp.loadFile(path.join(__dirname, "splash.html"), { query: { name: a.name, tag: a.tagline, v: st.version, repo: a.repo, logo, hub: HUB_VERSION, color: a.color || "", color2: a.color2 || "" } });
+  sp.once("ready-to-show", () => sp.show());
+  return sp;
 }
 function launch(a, st) {
-  runningApp = a;
-  showSplash(a, st);
+  if (runs.has(a.id)) return focusWin(runs.get(a.id).win);
+  const splash = showSplash(a, st);
   const t0 = Date.now();
-  createAppWindow(a, show => {
+  const win = createAppWindow(a, show => {
     // Startbildschirm mindestens 2 Sekunden zeigen
     setTimeout(() => {
-      if (appWin) show();
-      if (splashWin) splashWin.close();
+      if (!win.isDestroyed()) show();
+      if (!splash.isDestroyed()) splash.close();
     }, Math.max(0, 2000 - (Date.now() - t0)));
   });
-  if (hubWin) hubWin.close();
+  win.on("closed", () => { if (!splash.isDestroyed()) splash.close(); });
+  runs.set(a.id, { app: a, win, ready: false });
+  broadcastRunning();
+  if (hubWin && hideOnLaunch()) { if (bg()) hubWin.hide(); else hubWin.minimize(); }
 }
 
-const winState = () => path.join(app.getPath("userData"), "fenster.json");
-function loadWinState() { try { return JSON.parse(fs.readFileSync(winState(), "utf8")); } catch (e) { return { width: 1400, height: 900, maximized: true }; } }
-function saveWinState() {
-  if (!appWin) return;
-  try { fs.writeFileSync(winState(), JSON.stringify(Object.assign({}, appWin.isMaximized() ? loadWinState() : appWin.getBounds(), { maximized: appWin.isMaximized() }))); } catch (e) {}
+// Fenstergröße je App (Skriva behält die bisherige Datei fenster.json)
+const winState = a => path.join(app.getPath("userData"), a.id === "skriva" ? "fenster.json" : "fenster-" + a.id + ".json");
+function loadWinState(a) { try { return JSON.parse(fs.readFileSync(winState(a), "utf8")); } catch (e) { return { width: 1400, height: 900, maximized: true }; } }
+function saveWinState(a, w) {
+  if (!w || w.isDestroyed()) return;
+  try { fs.writeFileSync(winState(a), JSON.stringify(Object.assign({}, w.isMaximized() ? loadWinState(a) : w.getBounds(), { maximized: w.isMaximized() }))); } catch (e) {}
 }
 let protocolReady = false;
 function createAppWindow(a, onReady) {
   if (!protocolReady) {
     protocolReady = true;
+    // app://<host>/… → Installationsordner der passenden App
     protocol.handle("app", req => {
-      const root = installDir(runningApp.id);
       const u = new URL(req.url);
+      const owner = APPS.find(x => hostOf(x) === u.host);
+      if (!owner) return new Response("", { status: 404 });
+      const root = installDir(owner.id);
       const file = path.normalize(path.join(root, decodeURIComponent(u.pathname)));
       if (!file.startsWith(path.normalize(root))) return new Response("", { status: 403 });
       return net.fetch(pathToFileURL(file).toString());
     });
   }
-  const st = loadWinState();
-  appWin = new BrowserWindow({
+  const st = loadWinState(a);
+  const win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width || 1400, height: st.height || 900, minWidth: 640, minHeight: 480,
     title: a.name, icon: appIcon(a), backgroundColor: "#eef1f5", show: false, autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true }
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true, additionalArguments: ["--hub-app=" + a.id] }
   });
+  const wcId = win.webContents.id;
+  wcApp.set(wcId, a.id);
   // erst zeigen, wenn der Startbildschirm fertig ist (maximize() würde das Fenster sofort zeigen)
-  appWin.once("ready-to-show", () => onReady(() => { if (st.maximized) appWin.maximize(); appWin.show(); }));
-  appWin.on("close", saveWinState);
-  appWin.on("closed", () => { appWin = null; if (splashWin) splashWin.close(); if (!hubWin) app.quit(); });
-  appWin.webContents.setWindowOpenHandler(({ url }) => {
+  win.once("ready-to-show", () => onReady(() => { if (st.maximized) win.maximize(); win.show(); }));
+  win.on("close", () => saveWinState(a, win));
+  win.on("closed", () => {
+    wcApp.delete(wcId);
+    runs.delete(a.id);
+    linkClosed(wcId, a.id);
+    broadcastRunning();
+    maybeQuit();
+  });
+  win.webContents.on("did-create-window", child => { const cid = child.webContents.id; wcApp.set(cid, a.id); child.on("closed", () => wcApp.delete(cid)); });
+  win.webContents.on("did-start-loading", () => { const r = runs.get(a.id); if (r) r.ready = false; });
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:|^mailto:/i.test(url)) { shell.openExternal(url); return { action: "deny" }; }
     return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: appIcon(a) } };
   });
-  appWin.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   // F10/F11 gehören im AVR-Simulator zum Schrittbetrieb (wie Microchip Studio)
-  appWin.webContents.on("before-input-event", (e, input) => {
+  win.webContents.on("before-input-event", (e, input) => {
     if (input.type === "keyDown" && (input.key === "F10" || input.key === "F11") && !input.control && !input.alt && !input.meta) {
       e.preventDefault();
-      appWin.webContents.send("fkey", input.key + "|" + (input.shift ? 1 : 0));
+      win.webContents.send("fkey", input.key + "|" + (input.shift ? 1 : 0));
     }
   });
-  appWin.loadURL("app://mitschriften/index.html");   // Adresse bleibt gleich, damit gespeicherte Daten erhalten bleiben
+  win.loadURL("app://" + hostOf(a) + "/index.html");   // Skriva: Adresse bleibt gleich, damit gespeicherte Daten erhalten bleiben
+  return win;
+}
+
+/* ================= Verbindung zwischen den Apps =================
+   Skriva → „In Diaplot bearbeiten“: Der HUB startet Diaplot (falls nötig), reicht den Block weiter
+   und bringt Änderungen aus Diaplot zurück in das Skriva-Fenster, aus dem der Auftrag kam. */
+const jobs = new Map();      // Auftrag → { from: webContents-ID der Quelle, to: App-ID }
+const waiting = new Map();   // App-ID → Aufträge, bis die App bereit ist
+let lastDrag = null;         // zuletzt aus einer App gezogener Block (Ersatzweg für Drag & Drop)
+ipcMain.handle("link:edit", (e, target, payload) => {
+  const t = appById(target), src = appOf(e.sender);
+  if (!t || !payload || !payload.block) return { ok: false, error: "Unbekannter Auftrag." };
+  const I = inst(target), st = I.state();
+  if (!st) { showHub({ view: "app", id: target }); return { ok: false, notInstalled: true, error: t.name + " ist noch nicht installiert. Der HUB ist jetzt geöffnet – dort kannst du " + t.name + " mit einem Klick installieren." }; }
+  if (!runs.has(target) && !I.verify(st).ok) { showHub({ view: "app", id: target }); return { ok: false, error: "Die Installation von " + t.name + " ist unvollständig. Bitte im HUB „Reparieren“ wählen." }; }
+  const job = { id: crypto.randomBytes(8).toString("hex"), block: payload.block, name: String(payload.name || ""), note: String(payload.note || ""), source: src ? src.name : "HUB" };
+  jobs.set(job.id, { from: e.sender.id, to: target });
+  const r = runs.get(target);
+  if (r && r.ready) { r.win.webContents.send("link:edit", job); focusWin(r.win); return { ok: true, job: job.id }; }
+  if (!waiting.has(target)) waiting.set(target, []);
+  waiting.get(target).push(job);
+  if (r) focusWin(r.win);
+  else if (appCfg(target).pw) showHub({ view: "app", id: target, lock: true });   // nach der Passworteingabe holt die App den Auftrag ab
+  else launch(t, st);
+  return { ok: true, job: job.id };
+});
+ipcMain.on("link:ready", e => {
+  const id = wcApp.get(e.sender.id), r = runs.get(id);
+  if (!r || r.win.webContents.id !== e.sender.id) return;
+  r.ready = true;
+  (waiting.get(id) || []).splice(0).forEach(j => e.sender.send("link:edit", j));
+});
+ipcMain.handle("link:reply", (e, jobId, block, error) => {
+  const j = jobs.get(jobId);
+  const wc = j && webContents.fromId(j.from);
+  if (!j || !wc || wc.isDestroyed()) return { ok: false, error: "Die Mitschrift ist nicht mehr geöffnet. Die Grafik bleibt in " + (appOf(e.sender) || { name: "der App" }).name + " gespeichert." };
+  wc.send("link:result", { job: jobId, block: block || null, error: error || null });
+  return { ok: true };
+});
+ipcMain.on("link:installed", (e, id) => { e.returnValue = inst2(id); });
+ipcMain.on("link:running", e => { e.returnValue = [...runs.keys()]; });
+ipcMain.on("link:drag", (e, json) => { lastDrag = { json: String(json || ""), t: Date.now() }; });
+ipcMain.on("link:take-drag", e => { e.returnValue = lastDrag && Date.now() - lastDrag.t < 60000 ? lastDrag.json : null; lastDrag = null; });
+// Quelle oder Ziel geschlossen: Aufträge aufräumen und Diaplot Bescheid geben
+function linkClosed(wcId, appId) {
+  const gone = {};
+  for (const [id, j] of jobs) {
+    if (j.from === wcId) { (gone[j.to] = gone[j.to] || []).push(id); jobs.delete(id); }
+    else if (j.to === appId) jobs.delete(id);
+  }
+  waiting.delete(appId);
+  for (const to in gone) { const r = runs.get(to); if (r && !r.win.isDestroyed()) r.win.webContents.send("link:source-closed", gone[to]); }
 }
 
 // Eingabedialog für window.prompt (gibt es in Electron sonst nicht)
@@ -286,7 +449,7 @@ ipcMain.on("prompt-done", (e, v) => { const f = pending.get(e.sender.id); if (f)
 ipcMain.on("prompt", (event, message, def) => {
   const parent = BrowserWindow.fromWebContents(event.sender);
   const p = new BrowserWindow({ parent, modal: true, width: 440, height: 190, resizable: false, minimizable: false, maximizable: false, show: false,
-    title: runningApp ? runningApp.name : "HUB", autoHideMenuBar: true, icon, backgroundColor: "#ffffff",
+    title: (appOf(event.sender) || { name: "HUB" }).name, autoHideMenuBar: true, icon, backgroundColor: "#ffffff",
     webPreferences: { preload: path.join(__dirname, "prompt-preload.js"), contextIsolation: true, nodeIntegration: false } });
   let answered = false;
   const done = v => { if (answered) return; answered = true; event.returnValue = v; if (!p.isDestroyed()) p.destroy(); refocus(parent); };
@@ -299,13 +462,13 @@ ipcMain.on("prompt", (event, message, def) => {
 function refocus(w) { if (!w || w.isDestroyed()) return; w.blur(); w.focus(); w.webContents.focus(); setTimeout(() => { if (!w.isDestroyed()) w.webContents.focus(); }, 50); }
 ipcMain.on("alert", (event, message) => {
   const w = BrowserWindow.fromWebContents(event.sender);
-  dialog.showMessageBoxSync(w, { type: "none", title: runningApp ? runningApp.name : "HUB", message: String(message == null ? "" : message), buttons: ["OK"], noLink: true });
+  dialog.showMessageBoxSync(w, { type: "none", title: (appOf(event.sender) || { name: "HUB" }).name, message: String(message == null ? "" : message), buttons: ["OK"], noLink: true });
   event.returnValue = true; refocus(w);
 });
 ipcMain.on("toggle-fullscreen", event => { const w = BrowserWindow.fromWebContents(event.sender); if (w) w.setFullScreen(!w.isFullScreen()); });
 ipcMain.on("confirm", (event, message) => {
   const w = BrowserWindow.fromWebContents(event.sender);
-  const r = dialog.showMessageBoxSync(w, { type: "question", title: runningApp ? runningApp.name : "HUB", message: String(message == null ? "" : message), buttons: ["OK", "Abbrechen"], defaultId: 0, cancelId: 1, noLink: true });
+  const r = dialog.showMessageBoxSync(w, { type: "question", title: (appOf(event.sender) || { name: "HUB" }).name, message: String(message == null ? "" : message), buttons: ["OK", "Abbrechen"], defaultId: 0, cancelId: 1, noLink: true });
   event.returnValue = r === 0; refocus(w);
 });
 // „Drucken“ = als PDF speichern
@@ -322,7 +485,7 @@ ipcMain.handle("print-pdf", async (event, title) => {
 });
 
 // Flashen auf den echten Arduino mit avrdude aus dem Feature „AVR-Assembler & Arduino“
-const avrDir = () => path.join(installDir(runningApp ? runningApp.id : "skriva"), "features", "avr", "tools");
+const avrDir = () => path.join(installDir("skriva"), "features", "avr", "tools");
 ipcMain.handle("avr-ports", () => new Promise(res => {
   if (process.platform !== "win32") return res([]);
   const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | ForEach-Object { $_.Name }";
@@ -362,7 +525,9 @@ ipcMain.handle("avr-flash", (event, o) => new Promise(res => {
   ch.on("close", code => fin(code == null ? -1 : code));
 }));
 
-app.on("second-instance", () => { const w = appWin || hubWin; if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
+// HUB.exe erneut gestartet: den laufenden HUB zeigen statt einen zweiten zu öffnen
+app.on("second-instance", () => showHub());
+app.on("before-quit", () => { quitting = true; });
 app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: "Ansicht", submenu: [
     { role: "reload", label: "Neu laden" }, { role: "toggleDevTools", label: "Entwicklertools" }, { type: "separator" },
@@ -376,6 +541,8 @@ app.whenReady().then(() => {
   migrate();
   selfUpdate.cleanup(hubExe());
   setTimeout(() => selfUpdate.cleanup(hubExe()), 8000);   // falls die alte exe beim ersten Versuch noch lief
-  createHub();
+  createTray();
+  createHub(!startHidden);
 });
-app.on("window-all-closed", () => app.quit());
+// Fenster zu: im Hintergrund weiterlaufen (Infobereich), sonst beenden
+app.on("window-all-closed", () => { if (!bg() || quitting) app.quit(); });

@@ -46,6 +46,8 @@
   .side-app:hover { background: var(--side-2); color: #fff; }
   .side-app.on { background: #262a36; color: #fff; }
   .side-app .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: #ffb547; }
+  .side-app .dot.run { background: #2fd27a; box-shadow: 0 0 0 3px rgba(47,210,122,.18); }
+  .side-app .dot + .dot { margin-left: 5px; }
   .side-foot { margin-top: auto; padding: 12px 12px 0; border-top: 1px solid #262a36; color: var(--side-muted); font-size: 11.5px; display: flex; justify-content: space-between; align-items: center; }
   .side-foot button { border: 0; background: none; color: var(--side-muted); padding: 0; }
   .side-foot button:hover { color: #fff; }
@@ -89,6 +91,19 @@
   .chip.new { background: #f1e9ff; color: #6b3fb5; }
   .chip.err { background: var(--err-soft); color: var(--err); }
   .chip.gray { background: #eef0f4; color: var(--muted); }
+  .chip.run { background: #dff7ea; color: #0f7a43; display: inline-flex; align-items: center; gap: 5px; }
+  .chip.run::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #1fbf6a; animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 4px rgba(31,191,106,.18); } }
+  .hero .chip.run { background: rgba(31,191,106,.22); color: #c9ffe0; }
+  .running-bar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .running-bar .rb { display: inline-flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 99px; padding: 5px 6px 5px 10px; box-shadow: var(--shadow); }
+  .running-bar img { width: 22px; height: 22px; }
+  .running-bar b { font-weight: 650; }
+  .pref { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .pref:first-of-type { border-top: 0; }
+  .pref input { width: 17px; height: 17px; accent-color: var(--accent); margin-top: 2px; }
+  .pref b { display: block; }
+  .pref small { color: var(--muted); }
 
   .soon { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
   .ghost-card { border: 1.5px dashed var(--line-2); border-radius: var(--radius); padding: 16px; display: flex; gap: 12px; align-items: center; color: var(--muted); }
@@ -214,6 +229,7 @@
   <section class="view" id="v-apps">
     <div class="vhead"><div><h1>Alle Apps</h1><p>Installieren, aktualisieren und starten – direkt aus GitHub.</p></div></div>
     <div id="banners"></div>
+    <div class="running-bar" id="runBar"></div>
     <div id="hero"></div>
     <h2 class="sec" id="secInst">Installiert</h2>
     <div class="list" id="listInst"></div>
@@ -234,6 +250,12 @@
   <section class="view" id="v-about" hidden>
     <div class="vhead"><div><h1>Über den HUB</h1><p>Der HUB installiert Apps aus ihren GitHub-Repositorys, hält sie aktuell und startet sie.</p></div></div>
     <div class="kv" id="aboutKv"></div>
+    <h2 class="sec">Hintergrund</h2>
+    <div class="set-card" id="prefsCard">
+      <label class="pref"><input type="checkbox" data-pref="background"><span><b>Im Hintergrund weiterlaufen</b><small>Beim Schließen verschwindet der HUB in den Infobereich (unten rechts neben der Uhr), wie bei Steam. Dort startest du Apps oder beendest den HUB.</small></span></label>
+      <label class="pref"><input type="checkbox" data-pref="hideOnLaunch"><span><b>Beim Starten einer App ausblenden</b><small>Der HUB macht Platz, sobald eine App geöffnet ist, und erscheint wieder mit einem Klick auf sein Symbol.</small></span></label>
+      <label class="pref" id="prefAuto"><input type="checkbox" data-pref="autostart"><span><b>Mit Windows starten</b><small>Der HUB startet unauffällig im Infobereich und sucht nach Updates.</small></span></label>
+    </div>
   </section>
   <!-- App-Detail -->
   <section class="view" id="v-app" hidden>
@@ -289,6 +311,8 @@ let HUBV = "", APPS = [];                 // Apps mit lokalem Stand
 let SELF = null, selfChecking = false;   // HUB-Update (GitHub-Release)
 const R = {}, checking = {}, sel = {}, S = {};   // S: App-Einstellungen    // GitHub-Stand, Prüfung läuft, Feature-Auswahl je App
 let view = "apps", cur = null, tab = "features";
+let RUN = new Set(), PREFS = {};          // laufende Apps, Einstellungen des HUB
+const running = a => RUN.has(a.id);
 
 /* ---------- Daten ---------- */
 const A = id => APPS.find(a => a.id === id);
@@ -312,6 +336,7 @@ const latest = a => R[a.id] && R[a.id].ok ? R[a.id].manifest.version : null;
 
 /* ---------- Darstellung ---------- */
 function stateChip(a) {
+  if (running(a)) return '<span class="chip run">Läuft</span>';
   if (!a.installed) return checking[a.id] ? '<span class="chip gray"><span class="spin"></span> prüft …</span>' : latest(a) ? '<span class="chip gray">Version ' + esc(latest(a)) + "</span>" : "";
   if (!a.installed.check.ok) return '<span class="chip err">Reparatur nötig</span>';
   if (hasUpdate(a)) return '<span class="chip upd">Update ' + esc(R[a.id].update.version) + "</span>";
@@ -323,6 +348,7 @@ function rowHtml(a) {
   const sub = i ? "Version " + esc(i.version) + " · " + i.features.length + " Features · " + esc(a.category || "") : esc(a.tagline);
   const main = !i ? '<button class="btn primary" data-act="install" data-id="' + a.id + '">Installieren</button>'
     : !i.check.ok ? '<button class="btn primary" data-act="repair" data-id="' + a.id + '">Reparieren</button>'
+    : running(a) ? '<button class="btn" data-act="quit" data-id="' + a.id + '" title="' + esc(a.name) + ' schließen">Beenden</button><button class="btn primary" data-act="focus" data-id="' + a.id + '">Anzeigen</button>'
     : (hasUpdate(a) ? '<button class="btn" data-act="update" data-id="' + a.id + '">Aktualisieren</button>' : "") + '<button class="btn primary" data-act="open" data-id="' + a.id + '">Öffnen</button>';
   return '<div class="row" data-id="' + a.id + '"><img src="' + icon(a) + '" alt=""><div class="info"><div class="nm">' + esc(a.name) + " " + stateChip(a) + '</div><div class="sub">' + sub + "</div></div>" +
     '<div class="acts">' + main + '<button class="btn ghost icon" data-act="more" data-id="' + a.id + '" title="Weitere Aktionen">⋯</button></div></div>';
@@ -334,7 +360,7 @@ function render() {
   document.querySelectorAll(".nav").forEach(b => b.classList.toggle("on", b.dataset.view === view));
   ["apps", "updates", "about", "app"].forEach(v => $("v-" + v).hidden = v !== view);
   // Seitenleiste: installierte Apps
-  $("sideApps").innerHTML = APPS.filter(a => a.installed).map(a => '<button class="side-app' + (view === "app" && cur === a.id ? " on" : "") + '" data-app="' + a.id + '"><img src="' + icon(a) + '" alt="">' + esc(a.name) + (hasUpdate(a) ? '<span class="dot" title="Update verfügbar"></span>' : "") + "</button>").join("") ||
+  $("sideApps").innerHTML = APPS.filter(a => a.installed).map(a => '<button class="side-app' + (view === "app" && cur === a.id ? " on" : "") + '" data-app="' + a.id + '"><img src="' + icon(a) + '" alt="">' + esc(a.name) + (running(a) ? '<span class="dot run" title="Läuft gerade"></span>' : "") + (hasUpdate(a) ? '<span class="dot" title="Update verfügbar"></span>' : "") + "</button>").join("") ||
     '<div style="padding:4px 12px;color:var(--side-muted);font-size:12px">Noch keine</div>';
   if (view === "apps") renderApps();
   if (view === "updates") renderUpdates();
@@ -343,13 +369,16 @@ function render() {
 }
 function renderApps() {
   const inst = APPS.filter(a => a.installed), avail = APPS.filter(a => !a.installed);
-  const f = APPS[0];
+  // Hero: neue, noch nicht installierte App vorstellen, sonst die erste
+  const f = avail.find(a => R[a.id] && R[a.id].ok) || avail[0] || APPS[0];
+  $("runBar").innerHTML = APPS.filter(running).map(a => '<span class="rb"><img src="' + icon(a) + '" alt=""><b>' + esc(a.name) + '</b><span class="chip run">Läuft</span><button class="btn ghost" data-act="focus" data-id="' + a.id + '">Anzeigen</button></span>').join("");
   const b = [];
   APPS.forEach(a => { const r = R[a.id]; if (r && !r.ok && !checking[a.id]) b.push('<div class="banner ' + (a.installed ? "warn" : "err") + '"><span class="txt"><b>' + esc(a.name) + ": GitHub ist nicht erreichbar.</b> " + esc(r.error) + (a.installed ? " Starten geht trotzdem." : "") + '</span><button class="btn" data-act="check" data-id="' + a.id + '">Nochmal versuchen</button></div>'); });
   if (selfUp()) b.unshift('<div class="banner update"><span class="txt"><b>HUB ' + esc(SELF.latest) + ' ist da.</b> Du hast ' + esc(SELF.current) + '. Das Update dauert nur einen Moment, danach startet der HUB neu.</span><button class="btn ghost" data-act="selfnotes">Was ist neu?</button><button class="btn primary" data-act="selfupdate">HUB aktualisieren</button></div>');
   $("banners").innerHTML = b.join("");
-  $("hero").innerHTML = f ? '<div class="hero"><img src="' + icon(f) + '" alt=""><div class="txt"><div class="kicker">' + esc(f.category || "App") + "</div><h3>" + esc(f.name) + "</h3><p>" + esc(f.tagline) + "</p></div>" +
-    '<div class="acts">' + (f.installed ? '<button class="btn primary big" data-act="open" data-id="' + f.id + '">▶ Öffnen</button>' : '<button class="btn primary big" data-act="install" data-id="' + f.id + '">Installieren</button>') +
+  const heroBg = f && f.color && f.color2 ? ' style="background: radial-gradient(110% 120% at 0% 0%, ' + f.color + ' 0%, ' + f.color + '00 60%), radial-gradient(90% 100% at 100% 100%, ' + f.color2 + ' 0%, ' + f.color2 + '00 65%), #171a26"' : "";
+  $("hero").innerHTML = f ? '<div class="hero"' + heroBg + '><img src="' + icon(f) + '" alt=""><div class="txt"><div class="kicker">' + (f.installed ? "" : "Neu im HUB · ") + esc(f.category || "App") + "</div><h3>" + esc(f.name) + (running(f) ? ' <span class="chip run">Läuft</span>' : "") + "</h3><p>" + esc(f.tagline) + "</p></div>" +
+    '<div class="acts">' + (running(f) ? '<button class="btn primary big" data-act="focus" data-id="' + f.id + '">Anzeigen</button>' : f.installed ? '<button class="btn primary big" data-act="open" data-id="' + f.id + '">▶ Öffnen</button>' : '<button class="btn primary big" data-act="install" data-id="' + f.id + '">Installieren</button>') +
     '<button class="btn ghost" data-act="detail" data-id="' + f.id + '">Details &amp; Features</button></div></div>' : "";
   $("secInst").hidden = !inst.length; $("listInst").innerHTML = inst.map(rowHtml).join("");
   $("secAvail").hidden = !avail.length; $("listAvail").innerHTML = avail.map(rowHtml).join("");
@@ -385,6 +414,7 @@ function renderApp() {
   $("dMeta").innerHTML = (i ? '<span class="chip gray">Version ' + esc(i.version) + "</span>" : "") + stateChip(a) +
     '<span class="chip gray">' + esc(a.category || "") + "</span>";
   $("dActs").innerHTML = !i ? "" : (!i.check.ok ? '<button class="btn primary big" data-act="repair" data-id="' + a.id + '">Reparieren</button>' :
+    running(a) ? '<button class="btn big" data-act="quit" data-id="' + a.id + '">Beenden</button><button class="btn primary big" data-act="focus" data-id="' + a.id + '">Anzeigen</button>' :
     (hasUpdate(a) ? '<button class="btn big" data-act="update" data-id="' + a.id + '">Aktualisieren</button>' : "") + '<button class="btn primary big" data-act="open" data-id="' + a.id + '">▶ Öffnen</button>') +
     '<button class="btn ghost icon" data-act="more" data-id="' + a.id + '" title="Weitere Aktionen">⋯</button>';
   const b = [];
@@ -431,7 +461,7 @@ function renderApp() {
 function go(v, id) { view = v; if (id) cur = id; if (v === "app") tab = "features"; pwMode = null; delete $("dsgMsg").dataset.keep; $("pwMsg").textContent = ""; closeMenu(); render(); document.querySelector("main").scrollTop = 0; }
 function openMenu(btn, id) {
   const a = A(id), i = a.installed, m = $("menu");
-  const items = [["detail", "Details & Features"], ...(i ? [["settings", "App-Einstellungen"], ["check", "Nach Updates suchen"], ["dir", "Installationsordner öffnen"], ["repair", "Reparieren"]] : []), ["repo", "Auf GitHub ansehen"], ...(i ? [["-"], ["uninstall", "Deinstallieren", "danger"]] : [])];
+  const items = [["detail", "Details & Features"], ...(running(a) ? [["focus", "Fenster anzeigen"], ["quit", a.name + " beenden"]] : []), ...(i ? [["settings", "App-Einstellungen"], ["check", "Nach Updates suchen"], ["dir", "Installationsordner öffnen"], ["repair", "Reparieren"]] : []), ["repo", "Auf GitHub ansehen"], ...(i ? [["-"], ["uninstall", "Deinstallieren", "danger"]] : [])];
   m.innerHTML = items.map(([k, t, c]) => k === "-" ? "<hr>" : '<button class="' + (c || "") + '" data-act="' + k + '" data-id="' + id + '">' + esc(t) + "</button>").join("");
   m.hidden = false;
   const r = btn.getBoundingClientRect();
@@ -449,6 +479,8 @@ async function act(k, id, el) {
   if (k === "selfnotes") return SELF && SELF.page && hub.openUrl(SELF.page);
   if (k === "selfupdate") return selfInstall();
   if (k === "detail" || k === "install") { if (!sel[id] || !sel[id].size) sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id))); return go("app", id); }
+  if (k === "focus") return hub.focus(id);
+  if (k === "quit") { await hub.quitApp(id); return; }
   if (k === "open") {
     el && (el.disabled = true);
     const r = await hub.launch(id);
@@ -465,7 +497,9 @@ async function act(k, id, el) {
   if (k === "repo") return hub.openUrl("https://github.com/" + a.repo);
   if (k === "dir") return hub.openDir(id);
   if (k === "chooseDir") { const r = await hub.chooseDir(id); if (r.ok) { Object.assign(a, r.local); render(); } else if (r.error) alert(r.error); return; }
-  if (k === "uninstall") { const r = await hub.uninstall(id); if (r.ok) { Object.assign(a, r.local); sel[id] = closeDeps(a, new Set(catalog(a).map(f => f.id))); if (view === "app") go("apps"); else render(); } }
+  if (k === "uninstall") {
+    if (running(a)) { if (!confirm(a.name + " ist gerade geöffnet. Jetzt schließen und deinstallieren?")) return; await hub.quitApp(id); }
+    const r = await hub.uninstall(id); if (r.ok) { Object.assign(a, r.local); sel[id] = closeDeps(a, new Set(catalog(a).map(f => f.id))); if (view === "app") go("apps"); else render(); } }
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (b) return act(b.dataset.act, b.dataset.id, b);
@@ -501,6 +535,7 @@ $("btnApply").onclick = () => { const a = A(cur); return run(cur, a.installed ? 
 let pwMode = null;   // null | "set" | "change" | "remove"
 function renderSettings(a) {
   const s = S[a.id] || { design: "classic", password: false }, i = a.installed;
+  document.querySelector(".designs").closest(".set-card").hidden = a.designs === false;
   const hasModern = !!(i && i.features.includes("modern"));
   document.querySelectorAll(".dsg").forEach(b => { b.classList.toggle("on", b.dataset.design === s.design); b.disabled = !i; });
   $("modernChip").hidden = !i || hasModern;
@@ -569,7 +604,14 @@ async function run(id, mode, features, title) {
   const a = A(id);
   $("ovIcon").src = icon(a); $("ovTitle").textContent = title + " …"; $("ovSub").textContent = "Aus github.com/" + a.repo; $("ovBar").style.width = "0"; $("ovFile").textContent = "";
   $("overlay").hidden = false;
-  const r = await hub.apply(id, mode, features);
+  let r = await hub.apply(id, mode, features);
+  if (r.running) {
+    $("overlay").hidden = true;
+    if (!confirm(a.name + " ist gerade geöffnet und muss dafür geschlossen werden.\n\nJetzt schließen und fortfahren?")) return false;
+    await hub.quitApp(id);
+    $("overlay").hidden = false;
+    r = await hub.apply(id, mode, features);
+  }
   $("overlay").hidden = true;
   if (r.local) Object.assign(a, r.local);
   if (!r.ok) alert("Das hat nicht geklappt:\n\n" + r.error);
@@ -599,7 +641,26 @@ async function selfInstall() {
 }
 const checkAll = () => Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]);
 
+/* ---------- laufende Apps und Hintergrundbetrieb ---------- */
+hub.onRunning(list => { RUN = new Set(list); render(); });
+function renderPrefs() {
+  document.querySelectorAll("[data-pref]").forEach(i => { i.checked = !!PREFS[i.dataset.pref]; });
+  $("prefAuto").hidden = !PREFS.canAutostart;
+}
+hub.onPrefs(p => { PREFS = p; renderPrefs(); });
+$("prefsCard").addEventListener("change", async e => { const k = e.target.dataset.pref; if (!k) return; PREFS = await hub.setPrefs({ [k]: e.target.checked }); renderPrefs(); });
+// Sprung von außen (Infobereich, Skriva → Diaplot nicht installiert, Passwortabfrage)
+hub.onGoto(g => {
+  if (!g || !A(g.id)) return g && g.view ? go(g.view) : null;
+  const a = A(g.id);
+  if (!sel[a.id] || !sel[a.id].size) sel[a.id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id)));
+  go("app", g.id);
+  if (g.lock && a.installed) showLock(a);
+});
+
 (async () => {
+  RUN = new Set(await hub.running());
+  PREFS = await hub.prefs(); renderPrefs();
   const r = await hub.apps();
   HUBV = r.hubVersion; APPS = r.apps;
   APPS.forEach(a => { sel[a.id] = a.installed ? new Set(a.installed.features) : new Set(); });

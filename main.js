@@ -3,6 +3,8 @@
 // Der HUB merkt sich, welche Apps laufen (kein Doppelstart), läuft wie ein Spiele-Launcher im Infobereich weiter
 // und vermittelt zwischen den Apps (z. B. Grafik aus Skriva in Diaplot bearbeiten).
 "use strict";
+// Selbst-Update, zweiter Teil: diese (neue) exe ersetzt die alte und startet sie, sonst nichts
+if (process.argv.some(a => a.startsWith("--finish-update="))) { require("./update-helper"); return; }
 const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents } = require("electron");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { pathToFileURL } = require("url");
@@ -344,10 +346,18 @@ ipcMain.handle("hub:selfInstall", async () => {
     return { ok: false, error: msg };
   }
   // Windows: austauschen erst, wenn der HUB beendet ist (die portable exe ist bis dahin gesperrt), dann neu starten
-  if (process.platform === "win32") {
-    const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    spawn(fs.existsSync(ps) ? ps : "powershell.exe", selfUpdate.swapLaterArgs({ exe, tmp }), { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
-  } else spawn(exe, [], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  // Die neue exe (HUB-update.exe) übernimmt: wartet, bis diese hier beendet ist, kopiert sich an ihren Platz, startet sie
+  try {
+    await new Promise((res, rej) => {
+      const ch = process.platform === "win32" ? spawn(tmp, ["--finish-update=" + exe], { detached: true, stdio: "ignore", cwd: path.dirname(tmp) }) : spawn(exe, [], { detached: true, stdio: "ignore" });
+      ch.once("spawn", () => { ch.unref(); res(); });
+      ch.once("error", rej);
+    });
+  } catch (err) {
+    busy = false;
+    shell.openExternal(selfInfo.page);
+    return { ok: false, error: "Die neue HUB.exe ließ sich nicht starten (" + (err && err.message || err) + "). Bitte die neue HUB.exe von der Release-Seite laden, sie ist geöffnet." };
+  }
   quitting = true;
   for (const w of BrowserWindow.getAllWindows()) { try { w.destroy(); } catch (e) {} }
   setTimeout(() => app.exit(0), 300);

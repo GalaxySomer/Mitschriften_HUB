@@ -1,6 +1,6 @@
 # HUB
 
-Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften) und [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken).
+Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften), [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken) und [Codia](https://github.com/GalaxySomer/Codia) (Python-IDE).
 
 ## Für Benutzer
 
@@ -27,6 +27,7 @@ lib/assemble.js     setzt die Startseite einer App aus den installierten Feature
 lib/catalog.js      App-Katalog von GitHub laden und prüfen
 lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
+lib/python.js       Python finden oder laden, Umgebung .venv anlegen, pip, reine Pakete für Pyodide (für Codia und Skriva)
 preload.js          Brücke für die laufenden Apps (Dialoge, PDF, avrdude, Design, hubLink für die Verbindung zwischen den Apps)
 ```
 
@@ -93,8 +94,10 @@ Jede App bekommt in `window.hubLink` (aus `preload.js`):
 | `onEdit(fn)`, `ready()` | Ziel-App: Aufträge empfangen; `ready()` holt Aufträge ab, die beim Start schon warteten |
 | `reply(job, block)` | Ziel-App: geänderten Block an die Quelle zurückgeben |
 | `onSourceClosed(fn)` | Ziel-App: Quellfenster wurde geschlossen |
+| `update(job, payload)`, `onUpdate(fn)` | ab 2.5.0: Quelle schickt Änderungen an die Ziel-App (Live in beide Richtungen, z. B. Code aus Skriva nach Codia) |
 | `dragging(json)`, `takeDrag()` | Ersatzweg für Drag & Drop zwischen den Fenstern |
 
+`edit` nimmt zusätzlich `data` (beliebige Zusatzdaten, z. B. die Datei-Blöcke der Mitschrift für Codia) mit.
 Die Blöcke haben das Format der Skriva-Blöcke (`{ type: "chart", chart: {...} }` usw.).
 
 ## Entpack-Ordner der portablen exe
@@ -129,3 +132,21 @@ Apps arbeiten nicht mit der Ordnerauswahl des Browsers (die nach jedem Neustart 
 `window.hubFs` aus `preload.js`. Der Nutzer wählt den Ordner einmal im Windows-Dialog, der HUB speichert den Pfad je App in
 `hub.json` (`apps.<id>.root`). Alle Zugriffe (`list`, `stat`, `read`, `write`, `mkdir`, `remove`, `move`) sind auf diesen
 Ordner beschränkt; Pfade kommen als Liste von Namen, `..` und Trennzeichen werden abgelehnt.
+
+`folderFrom` im Katalog (ab 2.5.0): Die App benutzt den Ordner einer anderen App, solange sie keinen eigenen hat. Codia nimmt so den Mitschriften-Ordner von Skriva.
+
+## Python für Apps (ab 2.5.0)
+
+`window.hubPy` aus `preload.js`, umgesetzt in `main.js` („Python für Apps“) und `lib/python.js`:
+
+| Aufruf | Zweck |
+|---|---|
+| `status()` | `{ python, env, root }`: gefundenes Python (`source` „system“ oder „hub“) und die Umgebung `.venv` im Ordner der App |
+| `setup()` | Umgebung anlegen; ohne Python auf dem PC lädt der HUB einmalig python-build-standalone 3.12 nach `%LOCALAPPDATA%\HUB\python`. Fortschritt über `onLog`, `onProgress` |
+| `pip("install" \| "uninstall", [namen], { upgrade })` | pip in der Umgebung, nur Paketnamen (mit Versionsangabe), Ausgabe über `onLog` |
+| `packages()` | installierte Pakete (Name, Version, Beschreibung, reines Python ja/nein) |
+| `pureFiles()` | Dateien der reinen Python-Pakete, damit Skriva sie in Pyodide nutzen kann |
+| `run({ file \| script, args, cwd, files, extra })` | Skript starten (`python -u`). `file`: Pfad im Ordner; `script: { name, src }`: Quelltext in einem temporären Ordner, `extra` legt weitere Dateien daneben, `$TMP/` in `args` zeigt dorthin. `files`: eigener Arbeitsordner mit diesen Dateien, nach dem Lauf kommen alle Textdateien mit `exit` zurück |
+| `input(id, text)`, `stop(id)`, `onEvent(fn)` | Eingabe an stdin, anhalten (mit allen Unterprozessen), Ereignisse `out`, `err`, `exit` |
+
+Läufe enden, wenn das App-Fenster schließt oder der HUB beendet wird.

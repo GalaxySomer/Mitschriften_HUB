@@ -20,5 +20,22 @@
   "color": "#14a89e",
   "color2": "#3a6cf4",
   "designs": false
+ },
+ {
+  "id": "codia",
+  "name": "Codia",
+  "tagline": "Python wie in einer richtigen IDE – lokal, mit Bibliotheken per Klick und Simulation zum Verstehen",
+  "category": "Programmieren",
+  "repo": "GalaxySomer/Codia",
+  "branch": "main",
+  "color": "#f26b3a",
+  "color2": "#d9367d",
+  "designs": false,
+  "folderFrom": "skriva",
+  "minHub": "2.5.0",
+  "icon": {
+   "svg": "app/core/assets/codia.svg",
+   "png": "app/core/assets/codia.png"
+  }
  }
 ]

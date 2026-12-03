@@ -435,8 +435,16 @@ const appOf = wc => appById(wcApp.get(wc.id)) || null;
    Eine App (z. B. Skriva) speichert ihre Dateien in einem Ordner, den der Nutzer einmal auswählt. Der HUB merkt sich
    den Pfad je App, beim nächsten Start ist der Ordner sofort wieder offen. Zugriff nur innerhalb dieses Ordners. */
 const fsp = fs.promises;
+// Ordner einer App; Apps mit folderFrom im Katalog (z. B. Codia) nehmen den Ordner der anderen App, solange sie keinen eigenen haben
+function rootPath(id) {
+  const a = appById(id); if (!a) return null;
+  const own = appCfg(id).root;
+  if (own) return own;
+  const o = a.folderFrom && appCfg(a.folderFrom).root;
+  return o && fs.existsSync(o) ? o : null;
+}
 function rootOf(e) {
-  const a = appOf(e.sender), r = a && appCfg(a.id).root;
+  const a = appOf(e.sender), r = a && rootPath(a.id);
   if (!r) throw new Error("Es ist noch kein Ordner ausgewählt.");
   return r;
 }
@@ -451,11 +459,11 @@ function inRoot(e, parts) {
 const fsErr = er => { const err = new Error(er.message); err.name = er.code === "ENOENT" ? "NotFoundError" : er.code === "ENOTDIR" || er.code === "EISDIR" ? "TypeMismatchError" : er.name || "Error"; return err; };
 const fsCall = fn => async (e, ...args) => { try { return { ok: true, v: await fn(e, ...args) }; } catch (er) { return { ok: false, name: fsErr(er).name, error: er.message }; } };
 const rootInfo = r => r ? { path: r, name: path.basename(r) || r } : null;
-ipcMain.handle("fs:root", fsCall(e => { const a = appOf(e.sender), r = a && appCfg(a.id).root; return r && fs.existsSync(r) ? rootInfo(r) : null; }));
+ipcMain.handle("fs:root", fsCall(e => { const a = appOf(e.sender), r = a && rootPath(a.id); return r && fs.existsSync(r) ? Object.assign(rootInfo(r), { shared: !appCfg(a.id).root && a.folderFrom ? appName(a.folderFrom) : null }) : null; }));
 ipcMain.handle("fs:pick", fsCall(async e => {
   const a = appOf(e.sender); if (!a) throw new Error("Unbekannte App.");
   const w = BrowserWindow.fromWebContents(e.sender);
-  const old = appCfg(a.id).root;
+  const old = rootPath(a.id);
   const r = await dialog.showOpenDialog(w, { title: "Ordner für " + a.name + " auswählen", defaultPath: old || app.getPath("documents"), properties: ["openDirectory", "createDirectory", "promptToCreate"], buttonLabel: "Ordner auswählen" });
   if (r.canceled || !r.filePaths[0]) return null;
   const dir = r.filePaths[0];
@@ -599,7 +607,8 @@ ipcMain.handle("link:edit", (e, target, payload) => {
   const I = inst(target), st = I.state();
   if (!st) { showHub({ view: "app", id: target }); return { ok: false, notInstalled: true, error: t.name + " ist noch nicht installiert. Der HUB ist jetzt geöffnet – dort kannst du " + t.name + " mit einem Klick installieren." }; }
   if (!runs.has(target) && !I.verify(st).ok) { showHub({ view: "app", id: target }); return { ok: false, error: "Die Installation von " + t.name + " ist unvollständig. Bitte im HUB „Reparieren“ wählen." }; }
-  const job = { id: crypto.randomBytes(8).toString("hex"), block: payload.block, name: String(payload.name || ""), note: String(payload.note || ""), source: src ? src.name : "HUB" };
+  const job = { id: crypto.randomBytes(8).toString("hex"), block: payload.block, name: String(payload.name || ""), note: String(payload.note || ""), source: src ? src.name : "HUB", sourceId: src ? src.id : null,
+    data: payload.data && typeof payload.data === "object" ? payload.data : null };
   jobs.set(job.id, { from: e.sender.id, to: target });
   const r = runs.get(target);
   if (r && r.ready) { r.win.webContents.send("link:edit", job); focusWin(r.win); return { ok: true, job: job.id }; }
@@ -621,6 +630,15 @@ ipcMain.handle("link:reply", (e, jobId, block, error) => {
   const wc = j && webContents.fromId(j.from);
   if (!j || !wc || wc.isDestroyed()) return { ok: false, error: "Die Mitschrift ist nicht mehr geöffnet. Die Grafik bleibt in " + (appOf(e.sender) || { name: "der App" }).name + " gespeichert." };
   wc.send("link:result", { job: jobId, block: block || null, error: error || null });
+  return { ok: true };
+});
+// Quelle → Ziel: Änderungen am Block in der Quelle (z. B. Code in Skriva) an die Ziel-App weitergeben (Live in beide Richtungen)
+ipcMain.handle("link:update", (e, jobId, payload) => {
+  const j = jobs.get(jobId);
+  if (!j || j.from !== e.sender.id) return { ok: false, error: "Unbekannter Auftrag." };
+  const r = runs.get(j.to);
+  if (!r || r.win.isDestroyed()) return { ok: false, closed: true };
+  r.win.webContents.send("link:update", Object.assign({}, payload || {}, { job: jobId }));
   return { ok: true };
 });
 ipcMain.on("link:installed", (e, id) => { e.returnValue = inst2(id); });
@@ -681,6 +699,110 @@ ipcMain.handle("print-pdf", async (event, title) => {
 
 // Flashen auf den echten Arduino mit avrdude aus dem Feature „AVR-Assembler & Arduino“
 const avrDir = () => path.join(installDir("skriva"), "features", "avr", "tools");
+/* ================= Python für Apps (Codia, Skriva) =================
+   Python läuft lokal in einer Umgebung (.venv) im Ordner der App, ohne Internet. Fehlt Python auf dem PC,
+   lädt der HUB einmalig ein eigenes (python-build-standalone) nach %LOCALAPPDATA%\HUB\python. */
+const { PyEnv } = require("./lib/python");
+const pyEnv = new PyEnv({ base: path.join(localBase(), "HUB"), download: (url, on) => httpStream(url, on) });
+const pyRuns = new Map();   // Lauf-ID → { ch, wc, tmp, sandbox }
+const pyRoot = e => { const a = appOf(e.sender); const r = a && rootPath(a.id); if (!r) throw new Error("Es ist noch kein Ordner ausgewählt."); return r; };
+const pyCall = fn => async (e, ...a) => { try { return { ok: true, v: await fn(e, ...a) }; } catch (er) { return { ok: false, error: String(er && er.message || er) }; } };
+const pySend = (wc, ch, v) => { if (wc && !wc.isDestroyed()) wc.send(ch, v); };
+let pySetup = null;
+ipcMain.handle("py:status", pyCall(async e => { const a = appOf(e.sender); return pyEnv.status(a && rootPath(a.id)); }));
+ipcMain.handle("py:setup", pyCall(async e => {
+  const root = pyRoot(e), wc = e.sender;
+  if (pySetup) throw new Error("Die Umgebung wird gerade schon eingerichtet.");
+  pySetup = pyEnv.createEnv(root, t => pySend(wc, "py:log", t), p => pySend(wc, "py:progress", p));
+  try { return await pySetup; } finally { pySetup = null; }
+}));
+// nur diese pip-Befehle; Paketnamen mit Versionsangabe, keine Optionen von außen
+const PKG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(\[[A-Za-z0-9,._-]{1,80}\])?((==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!-]{1,40})?$/;
+ipcMain.handle("py:pip", pyCall(async (e, cmd, names, opts) => {
+  const root = pyRoot(e), wc = e.sender;
+  names = (Array.isArray(names) ? names : []).map(String);
+  if (!names.length || names.some(n => !PKG.test(n))) throw new Error("Ungültiger Paketname.");
+  let args;
+  if (cmd === "install") args = ["install", ...(opts && opts.upgrade ? ["--upgrade"] : []), ...names];
+  else if (cmd === "uninstall") args = ["uninstall", "-y", ...names];
+  else throw new Error("Unbekannter pip-Befehl.");
+  pySend(wc, "py:log", "> pip " + args.join(" ") + "\n");
+  const code = await pyEnv.pip(root, args, t => pySend(wc, "py:log", t));
+  return { code };
+}));
+ipcMain.handle("py:packages", pyCall(async e => pyEnv.packages(pyRoot(e))));
+ipcMain.handle("py:pureFiles", pyCall(async (e, skip) => pyEnv.pureFiles(pyRoot(e), Array.isArray(skip) ? skip.map(String) : [])));
+const textFiles = (dir, pre = "", out = {}, n = { c: 0 }) => {
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (n.c > 200) break;
+    const f = path.join(dir, d.name);
+    if (d.isDirectory()) { if (d.name !== "__pycache__") textFiles(f, pre + d.name + "/", out, n); continue; }
+    const st = fs.statSync(f);
+    if (st.size > 2000000) continue;
+    const b = fs.readFileSync(f);
+    if (b.includes(0)) continue;   // keine Textdatei
+    out[pre + d.name] = b.toString("utf8"); n.c++;
+  }
+  return out;
+};
+const cleanRel = n => String(n || "").replace(/\\/g, "/").split("/").filter(x => x && x !== "." && x !== "..").map(x => x.replace(/[<>:"|?*\u0000-\u001f]/g, "_"));
+ipcMain.handle("py:run", pyCall(async (e, o) => {
+  o = o || {};
+  const wc = e.sender, a = appOf(wc), root = a && rootPath(a.id);
+  const st = await pyEnv.status(root);
+  const exe = st.env ? pyEnv.envExe(root) : st.python && st.python.exe;
+  if (!exe) throw new Error("Python ist noch nicht eingerichtet.");
+  const id = crypto.randomBytes(6).toString("hex");
+  const tmp = path.join(os.tmpdir(), "hub-py-" + id);
+  fs.mkdirSync(tmp, { recursive: true });
+  let cwd = root || tmp, sandbox = null;
+  // Sandbox: Dateien (z. B. Datei-Blöcke aus Skriva) in einen eigenen Ordner schreiben, nach dem Lauf zurückmelden
+  if (o.files && typeof o.files === "object") {
+    sandbox = path.join(tmp, "dateien"); fs.mkdirSync(sandbox, { recursive: true });
+    for (const [n, t] of Object.entries(o.files)) { const p = cleanRel(n); if (!p.length) continue; const f = path.join(sandbox, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, String(t)); }
+    cwd = sandbox;
+  } else if (Array.isArray(o.cwd) && root) cwd = inRoot(e, o.cwd);
+  const args = [];
+  if (o.script && o.script.src != null) {
+    const f = path.join(tmp, cleanRel(o.script.name || "skript.py").pop() || "skript.py");
+    fs.writeFileSync(f, String(o.script.src));
+    args.push(f);
+  } else if (Array.isArray(o.file)) args.push(inRoot(e, o.file));
+  else throw new Error("Kein Skript angegeben.");
+  // weitere Dateien neben dem Skript (z. B. das zu simulierende Programm)
+  if (o.extra && typeof o.extra === "object") for (const [n, t] of Object.entries(o.extra)) { const p = cleanRel(n).pop(); if (p) fs.writeFileSync(path.join(tmp, p), String(t)); }
+  for (const x of (Array.isArray(o.args) ? o.args : [])) args.push(String(x).replace(/^\$TMP\//, tmp + path.sep));
+  const env = Object.assign({}, process.env, { PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" });
+  if (root) env.PYTHONPATH = root + (Array.isArray(o.file) && o.file.length > 1 ? path.delimiter + path.dirname(inRoot(e, o.file)) : "");
+  if (Array.isArray(o.file) && root && !Array.isArray(o.cwd)) cwd = path.dirname(inRoot(e, o.file));
+  const ch = spawn(exe, ["-u", ...args], { cwd, env, windowsHide: true });
+  pyRuns.set(id, { ch, wc, wcId: wc.id, tmp, sandbox });
+  ch.stdout.on("data", d => pySend(wc, "py:event", { id, kind: "out", text: d.toString("utf8") }));
+  ch.stderr.on("data", d => pySend(wc, "py:event", { id, kind: "err", text: d.toString("utf8") }));
+  let ended = false;
+  const end = code => {
+    if (ended) return; ended = true;
+    const r = pyRuns.get(id); pyRuns.delete(id);
+    let files = null;
+    try { if (sandbox) files = textFiles(sandbox); } catch (er) {}
+    pySend(wc, "py:event", { id, kind: "exit", code, files });
+    setTimeout(() => fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {}), 2000);
+  };
+  ch.on("error", er => { pySend(wc, "py:event", { id, kind: "err", text: "Python ließ sich nicht starten: " + er.message + "\n" }); end(-1); });
+  ch.on("close", code => end(code == null ? -1 : code));
+  return { id, python: st.env ? "env" : "base" };
+}));
+ipcMain.handle("py:input", (e, id, text) => { const r = pyRuns.get(id); if (!r || r.wcId !== e.sender.id) return false; try { r.ch.stdin.write(String(text)); return true; } catch (er) { return false; } });
+function pyKill(r) {
+  if (!r || r.ch.exitCode != null) return;
+  if (process.platform === "win32") execFile("taskkill", ["/pid", String(r.ch.pid), "/T", "/F"], { windowsHide: true }, () => {});
+  else try { r.ch.kill("SIGKILL"); } catch (er) {}
+}
+ipcMain.handle("py:stop", (e, id) => { const r = pyRuns.get(id); if (!r || r.wcId !== e.sender.id) return false; pyKill(r); return true; });
+ipcMain.handle("py:revealEnv", pyCall(async e => { const d = pyEnv.envDir(pyRoot(e)); shell.openPath(fs.existsSync(d) ? d : pyRoot(e)); return true; }));
+app.on("web-contents-created", (ev, wc) => { const wid = wc.id; wc.once("destroyed", () => { for (const r of pyRuns.values()) if (r.wcId === wid) pyKill(r); }); });
+app.on("will-quit", () => { for (const r of pyRuns.values()) pyKill(r); });
+
 ipcMain.handle("avr-ports", () => new Promise(res => {
   if (process.platform !== "win32") return res([]);
   const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | ForEach-Object { $_.Name }";

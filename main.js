@@ -10,9 +10,12 @@ const { spawn, execFile } = require("child_process");
 const { Installer, cmpVer } = require("./lib/installer");
 const { withDeps, dependents } = require("./lib/assemble");
 const selfUpdate = require("./lib/selfupdate");
+const Catalog = require("./lib/catalog");
+const Req = require("./lib/requires");
 
 const HUB_VERSION = require("./package.json").version;
-const APPS = require("./apps.json");          // Apps, die der HUB kennt
+const BUNDLED = require("./apps.json");       // mitgelieferter App-Katalog (Ersatz ohne Internet)
+let APPS = Catalog.merge(BUNDLED, []);        // Apps, die der HUB kennt (nach dem Start aus GitHub ergänzt, siehe refreshCatalog)
 const appById = id => APPS.find(a => a.id === id);
 const hostOf = a => a.host || a.id;            // Adresse app://<host>/ (Skriva behält „mitschriften“, damit gespeicherte Daten bleiben)
 const startHidden = process.argv.includes("--hidden");   // Autostart mit Windows: nur im Infobereich
@@ -21,6 +24,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: t
 // Datenordner wie beim bisherigen Programm: Einstellungen und „im Browser“ gespeicherte Mitschriften bleiben erhalten
 app.setPath("userData", process.env.MITSCHRIFTEN_HUB_USERDATA || path.join(app.getPath("appData"), "Mitschriften"));
 app.setAppUserModelId("de.hub.launcher");
+const catalogFile = () => path.join(app.getPath("userData"), "catalog.json");
+try { APPS = Catalog.merge(BUNDLED, JSON.parse(fs.readFileSync(catalogFile(), "utf8"))); } catch (e) {}
 if (!app.requestSingleInstanceLock()) app.quit();
 
 /* ---------- Einstellungen des HUB ---------- */
@@ -62,14 +67,20 @@ async function httpStream(url, onChunk) {
   onChunk(done, total);
   return Buffer.concat(parts);
 }
-const inst = id => { const a = appById(id); return new Installer({ dir: installDir(id), repo: a.repo, branch: a.branch, fetch: httpGet, source: process.env.MITSCHRIFTEN_HUB_SOURCE || "" }); };
+const inst = id => { const a = appById(id); return new Installer({ dir: installDir(id), repo: a.repo, branch: a.branch, fetch: httpGet, source: (process.env.MITSCHRIFTEN_HUB_SOURCE || "").replace("{id}", id) }); };
 
 /* ---------- Fenster ---------- */
 let hubWin = null, tray = null, quitting = false;
 const runs = new Map();     // laufende Apps: id → { app, win, ready }
 const wcApp = new Map();    // webContents-ID → App-ID (auch Unterfenster einer App)
 const icon = path.join(__dirname, "icon.png");
-const appIcon = a => path.join(__dirname, "assets", a.id + ".png");
+// Symbol einer App: mitgeliefert, sonst aus dem App-Repository geladen (userData/icons), sonst das HUB-Symbol
+function iconFile(a, ext) {
+  for (const f of [path.join(__dirname, "assets", a.id + "." + ext), path.join(app.getPath("userData"), "icons", a.id + "." + ext)]) if (fs.existsSync(f)) return f;
+  return ext === "svg" ? path.join(__dirname, "assets", "hub.svg") : icon;
+}
+const appIcon = a => iconFile(a, "png");
+const iconUrl = a => { try { const f = iconFile(a, "svg"); return "data:image/svg+xml;base64," + fs.readFileSync(f).toString("base64"); } catch (e) { return ""; } };
 const bg = () => cfg().background !== false;              // im Infobereich weiterlaufen
 const hideOnLaunch = () => cfg().hideOnLaunch !== false;  // HUB nach dem Start einer App ausblenden
 function focusWin(w) { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
@@ -151,7 +162,41 @@ function localInfo(id) {
   const I = inst(id), st = I.state();
   return { dir: installDir(id), installed: st ? { version: st.version, ref: st.ref, date: st.date, features: st.features, manifest: st.manifest, check: I.verify(st) } : null };
 }
-ipcMain.handle("hub:apps", () => ({ hubVersion: HUB_VERSION, apps: APPS.map(a => Object.assign({}, a, localInfo(a.id))) }));
+ipcMain.handle("hub:apps", () => ({ hubVersion: HUB_VERSION, apps: APPS.map(a => Object.assign({}, a, localInfo(a.id), { iconUrl: iconUrl(a) })) }));
+ipcMain.handle("hub:catalog", () => refreshCatalog());
+
+/* ---------- App-Katalog von GitHub ---------- */
+// neue Apps erscheinen ohne neue HUB-Version: apps.json aus dem HUB-Repository, Symbole aus dem jeweiligen App-Repository
+const CATALOG_URL = () => process.env.MITSCHRIFTEN_HUB_CATALOG || "https://raw.githubusercontent.com/" + HUB_REPO + "/main/apps.json";
+let catalogRun = null;
+function refreshCatalog() {
+  if (catalogRun) return catalogRun;
+  catalogRun = (async () => {
+    try {
+      const list = await Catalog.load({ fetch: httpGet, url: CATALOG_URL() });
+      const dir = path.join(app.getPath("userData"), "icons");
+      for (const a of list) {
+        if (!a.icon || fs.existsSync(path.join(__dirname, "assets", a.id + ".svg"))) continue;
+        for (const ext of ["svg", "png"]) {
+          if (!a.icon[ext]) continue;
+          try {
+            const r = await httpGet("https://raw.githubusercontent.com/" + a.repo + "/" + a.branch + "/" + a.icon[ext]);
+            if (r.ok && r.buffer.length < 512 * 1024) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, a.id + "." + ext), r.buffer); }
+          } catch (e) {}
+        }
+      }
+      const before = JSON.stringify(APPS);
+      APPS = Catalog.merge(BUNDLED, list);
+      fs.mkdirSync(path.dirname(catalogFile()), { recursive: true });
+      fs.writeFileSync(catalogFile(), JSON.stringify(list, null, 1));
+      const changed = before !== JSON.stringify(APPS);
+      if (changed) updateTray();
+      return { ok: true, changed };
+    } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+    finally { catalogRun = null; }
+  })();
+  return catalogRun;
+}
 ipcMain.handle("hub:local", (e, id) => localInfo(id));
 ipcMain.handle("hub:remote", async (e, id) => {
   try {
@@ -161,31 +206,66 @@ ipcMain.handle("hub:remote", async (e, id) => {
       hubUpdate: r.manifest.hub && cmpVer(r.manifest.hub.latest, HUB_VERSION) > 0 ? r.manifest.hub : null };
   } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
 });
-// mode: "install" (neu, neueste Version), "update" (installierte Features auf neueste Version), "features" (Features ändern)
-ipcMain.handle("hub:apply", async (e, { id, mode, features }) => {
+/* ---------- Abhängigkeiten zwischen Apps und zum HUB ---------- */
+const appName = id => (appById(id) || { name: id }).name;
+const versionOf = id => { const a = appById(id); if (!a) return null; const st = inst(id).state(); return st ? st.version : null; };
+const unmetFor = (id, manifest, feats) => Req.unmet(Req.needs(manifest, feats), { hub: HUB_VERSION, version: versionOf, self: id });
+const needText = u => [u.hub ? "HUB " + u.hub : "", ...u.apps.map(x => appName(x.id) + " " + x.need + (x.have ? " (installiert: " + x.have + ")" : " (nicht installiert)"))].filter(Boolean).join(", ");
+class Stop extends Error { constructor(msg, extra) { super(msg); Object.assign(this, extra); } }
+
+// Welche Version und welche Features: mode "install" (neueste, gewählte Features), "update" (neueste, installierte Features),
+// "features" (Features ändern, beim installierten Stand bleiben)
+async function plan(id, mode, features) {
+  const I = inst(id), st = I.state();
+  let manifest, ref;
+  const pinned = st && /^[0-9a-f]{40}$|^lokal$/.test(st.ref);
+  if (mode === "features" && st && pinned) { manifest = st.manifest; ref = st.ref; }
+  else { const r = remoteCache[id] || await I.remote(); manifest = r.manifest; ref = r.ref; }
+  const wanted = mode === "update" ? [...st.features, ...manifest.features.filter(f => f.required).map(f => f.id)].filter(x => manifest.features.some(f => f.id === x))
+    : features || manifest.features.map(f => f.id);
+  return { I, manifest, ref, wanted, feats: withDeps(manifest, wanted) };
+}
+// Abhängigkeiten zuerst einrichten (rekursiv), dann die App selbst. chain: Kette, um Kreise zu erkennen
+async function applyApp(id, mode, features, withApps, chain = []) {
+  if (chain.includes(id)) throw new Stop("Die Apps hängen im Kreis voneinander ab: " + [...chain, id].map(appName).join(" → ") + ".");
+  if (!appById(id)) throw new Stop("Die App „" + id + "“ ist im HUB nicht bekannt. Vielleicht hilft ein neuerer HUB.", { needHub: true });
+  const p = await plan(id, mode, features);
+  const u = unmetFor(id, p.manifest, p.feats);
+  if (u.hub) throw new Stop(appName(id) + " " + p.manifest.version + " braucht HUB " + u.hub + " (du hast " + HUB_VERSION + "). Bitte zuerst den HUB aktualisieren.", { needHub: u.hub });
+  if (u.apps.length && !withApps) throw new Stop(appName(id) + " braucht zuerst: " + needText(u) + ".", { needs: u.apps.map(x => Object.assign({ name: appName(x.id) }, x)) });
+  for (const x of u.apps) {
+    if (!appById(x.id)) throw new Stop(appName(id) + " braucht die App „" + x.id + "“, die dieser HUB noch nicht kennt. Bitte den HUB aktualisieren.", { needHub: true });
+    const r = remoteCache[x.id] = remoteCache[x.id] || await inst(x.id).remote();
+    if (cmpVer(r.manifest.version, x.need) < 0) throw new Stop(appName(id) + " braucht " + appName(x.id) + " " + x.need + ", auf GitHub gibt es aber erst " + r.manifest.version + ".");
+    send("hub:progress", { phase: "dep", id: x.id, name: appName(x.id), install: !x.have });
+    await applyApp(x.id, x.have ? "update" : "install", null, true, [...chain, id]);
+  }
+  if (runs.has(id)) throw new Stop(appName(id) + " ist gerade geöffnet.", { running: true, runId: id });
+  if (chain.length) send("hub:progress", { phase: "dep", id, name: appName(id), install: !p.I.state() });
+  const res = await p.I.apply({ manifest: p.manifest, ref: p.ref, wanted: p.wanted, onProgress: pr => send("hub:progress", Object.assign({ id }, pr)) });
+  delete remoteCache[id];
+  return res;
+}
+ipcMain.handle("hub:apply", async (e, { id, mode, features, withApps }) => {
   if (busy) return { ok: false, error: "Es läuft schon eine Installation." };
-  if (runs.has(id)) return { ok: false, running: true, error: appById(id).name + " ist gerade geöffnet." };
+  if (runs.has(id)) return { ok: false, running: true, runId: id, error: appById(id).name + " ist gerade geöffnet." };
   busy = true;
   try {
-    const I = inst(id), st = I.state();
-    let manifest, ref;
-    const pinned = st && /^[0-9a-f]{40}$|^lokal$/.test(st.ref);
-    if (mode === "features" && st && pinned) { manifest = st.manifest; ref = st.ref; }
-    else { const r = remoteCache[id] || await I.remote(); manifest = r.manifest; ref = r.ref; }
-    const wanted = mode === "update" ? [...st.features, ...manifest.features.filter(f => f.required).map(f => f.id)].filter(x => manifest.features.some(f => f.id === x)) : features;
-    const res = await I.apply({ manifest, ref, wanted, onProgress: p => send("hub:progress", Object.assign({ id }, p)) });
-    delete remoteCache[id];
-    updateTray();
+    const res = await applyApp(id, mode, features, !!withApps);
     return { ok: true, result: res, local: localInfo(id) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message || err), local: localInfo(id) };
-  } finally { busy = false; }
+    const extra = err instanceof Stop ? { needHub: err.needHub, needs: err.needs, running: err.running, runId: err.runId } : {};
+    return Object.assign({ ok: false, error: String(err && err.message || err), local: localInfo(id) }, extra);
+  } finally { busy = false; updateTray(); }
 });
 ipcMain.handle("hub:uninstall", async (e, id) => {
   const a = appById(id);
   if (runs.has(id)) return { ok: false, running: true, error: a.name + " ist gerade geöffnet." };
+  // andere installierte Apps, die diese App brauchen
+  const users = APPS.filter(x => x.id !== id).filter(x => { const st = inst(x.id).state(); return st && Req.needs(st.manifest, st.features).apps[id]; }).map(x => x.name);
   const r = dialog.showMessageBoxSync(hubWin, { type: "warning", title: "HUB", buttons: ["Deinstallieren", "Abbrechen"], defaultId: 1, cancelId: 1, noLink: true,
-    message: a.name + " wirklich deinstallieren?", detail: "Entfernt werden nur die Programmdateien. Deine Mitschriften, Ordner und Einstellungen bleiben erhalten." });
+    message: a.name + " wirklich deinstallieren?", detail: (users.length ? users.join(" und ") + " " + (users.length > 1 ? "brauchen" : "braucht") + " " + a.name + ". Ohne " + a.name + " funktioniert dort nicht mehr alles.\n\n" : "") +
+      "Entfernt werden nur die Programmdateien. Deine Mitschriften, Ordner und Einstellungen bleiben erhalten." });
   if (r !== 0) return { ok: false, cancelled: true };
   inst(id).uninstallAll();
   updateTray();
@@ -317,7 +397,7 @@ function showSplash(a, st) {
   const sp = new BrowserWindow({ width: w, height: h, frame: false, resizable: false, movable: true, show: false, transparent: true, skipTaskbar: false,
     title: a.name, icon: appIcon(a), alwaysOnTop: true, center: true, backgroundColor: "#00000000",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  const logo = "data:image/svg+xml;base64," + fs.readFileSync(path.join(__dirname, "assets", a.id + ".svg")).toString("base64");
+  const logo = iconUrl(a);
   sp.loadFile(path.join(__dirname, "splash.html"), { query: { name: a.name, tag: a.tagline, v: st.version, repo: a.repo, logo, hub: HUB_VERSION, color: a.color || "", color2: a.color2 || "" } });
   sp.once("ready-to-show", () => sp.show());
   return sp;

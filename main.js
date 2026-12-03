@@ -145,6 +145,7 @@ function updateTray() {
   items.push({ type: "separator" },
     { label: "Im Hintergrund weiterlaufen", type: "checkbox", checked: bg(), click: m => { setCfg({ background: m.checked }); sendPrefs(); } },
     { label: "Mit Windows starten", type: "checkbox", checked: autostart(), click: m => { setAutostart(m.checked); sendPrefs(); } },
+    ...(canLink() ? [{ label: "Verknüpfung auf dem Desktop", type: "checkbox", checked: hasDesktopLink(), click: m => { setDesktopLink(m.checked); sendPrefs(); updateTray(); } }] : []),
     { type: "separator" },
     { label: "HUB beenden", click: () => quitAll() });
   tray.setContextMenu(Menu.buildFromTemplate(items));
@@ -164,7 +165,8 @@ function quitApp(id) { const r = runs.get(id); if (r && !r.win.isDestroyed()) r.
 function quitAll() { quitting = true; app.quit(); }
 const navChanged = () => { for (const r of runs.values()) if (r.win && !r.win.isDestroyed()) r.win.webContents.send("nav:changed"); };
 function broadcastRunning() { send("hub:running", [...runs.keys()]); updateTray(); navChanged(); }
-const sendPrefs = () => send("hub:prefs", { background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" });
+const prefsNow = () => ({ background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32", desktopLink: hasDesktopLink(), canLink: canLink() });
+const sendPrefs = () => send("hub:prefs", prefsNow());
 
 /* ---------- Schnittstelle für die HUB-Oberfläche ---------- */
 const remoteCache = {};
@@ -302,13 +304,14 @@ ipcMain.handle("hub:quitApp", (e, id) => new Promise(res => {
   r.win.close();
   setTimeout(() => res(!runs.has(id)), 8000);   // falls die App das Schließen abbricht
 }));
-ipcMain.handle("hub:prefs", () => ({ background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" }));
+ipcMain.handle("hub:prefs", () => prefsNow());
 ipcMain.handle("hub:setPrefs", (e, p) => {
   if ("background" in p) setCfg({ background: !!p.background });
   if ("hideOnLaunch" in p) setCfg({ hideOnLaunch: !!p.hideOnLaunch });
   if ("autostart" in p) setAutostart(p.autostart);
+  if ("desktopLink" in p) setDesktopLink(p.desktopLink);
   updateTray();
-  return { background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" };
+  return prefsNow();
 });
 ipcMain.handle("hub:launch", (e, id, password) => {
   const a = appById(id), I = inst(id), st = I.state();
@@ -330,6 +333,26 @@ ipcMain.handle("hub:launch", (e, id, password) => {
 /* ---------- Selbst-Update des HUB ---------- */
 // Pfad der gestarteten HUB.exe (bei der portablen exe steht er in PORTABLE_EXECUTABLE_FILE)
 const hubExe = () => process.env.MITSCHRIFTEN_HUB_EXE || process.env.PORTABLE_EXECUTABLE_FILE || (app.isPackaged ? process.execPath : null);
+/* ---------- Verknüpfung auf dem Desktop ----------
+   Zeigt auf HUB.exe. Das Selbst-Update ersetzt die Datei an derselben Stelle, die Verknüpfung bleibt also gültig.
+   Zusätzlich frischt der HUB sie bei jedem Start auf (falls HUB.exe verschoben wurde). Ein Doppelklick startet
+   HUB.exe; läuft der HUB schon, holt das den laufenden HUB nach vorne (Single-Instance). */
+const desktopLink = () => { try { return path.join(app.getPath("desktop"), "HUB.lnk"); } catch (e) { return null; } };
+const canLink = () => process.platform === "win32" && !!hubExe();
+function writeDesktopLink() {
+  const lnk = desktopLink(), exe = hubExe();
+  if (!lnk || !exe || process.platform !== "win32") return false;
+  try {
+    return shell.writeShortcutLink(lnk, "create", { target: exe, cwd: path.dirname(exe), description: "HUB – deine Apps", icon: exe, iconIndex: 0, appUserModelId: "de.hub.launcher" });
+  } catch (e) { return false; }
+}
+function setDesktopLink(on) {
+  setCfg({ desktopLink: !!on });
+  if (on) return writeDesktopLink();
+  try { const lnk = desktopLink(); if (lnk && fs.existsSync(lnk)) fs.unlinkSync(lnk); } catch (e) {}
+  return true;
+}
+const hasDesktopLink = () => { const lnk = desktopLink(); return !!lnk && fs.existsSync(lnk); };
 const HUB_REPO = require("./package.json").hubRepo;
 let selfInfo = null;
 ipcMain.handle("hub:selfCheck", async () => {
@@ -665,6 +688,8 @@ app.whenReady().then(() => {
   migrate();
   selfUpdate.cleanup(hubExe());
   setTimeout(() => selfUpdate.cleanup(hubExe()), 8000);   // falls die alte exe beim ersten Versuch noch lief
+  // Verknüpfung auf den aktuellen Ort von HUB.exe zeigen lassen
+  if (cfg().desktopLink && canLink() && hasDesktopLink()) writeDesktopLink();
   createTray();
   createHub(!startHidden);
   if (process.argv.includes("--after-update=failed")) setTimeout(() => { const o = { type: "warning", title: "HUB", message: "Das HUB-Update ließ sich nicht einspielen.", detail: "Die HUB.exe in " + path.dirname(hubExe() || "") + " war gesperrt. Unter „Updates“ kannst du es noch einmal versuchen oder die neue HUB.exe von der Release-Seite laden." }; (hubWin && !hubWin.isDestroyed() ? dialog.showMessageBox(hubWin, o) : dialog.showMessageBox(o)).catch(() => {}); }, 1500);

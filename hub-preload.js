@@ -25,5 +25,8 @@ contextBridge.exposeInMainWorld("hub", {
   setPrefs: p => ipcRenderer.invoke("hub:setPrefs", p),
   onRunning: fn => ipcRenderer.on("hub:running", (e, list) => fn(list)),
   onPrefs: fn => ipcRenderer.on("hub:prefs", (e, p) => fn(p)),
-  onGoto: fn => ipcRenderer.on("hub:goto", (e, g) => fn(g))
+  onGoto: fn => ipcRenderer.on("hub:goto", (e, g) => fn(g)),
+  // gefundene Updates melden (Benachrichtigung, Infobereich, App-Umschalter)
+  updates: u => ipcRenderer.invoke("hub:updates", u),
+  onPoke: fn => ipcRenderer.on("hub:poke", () => fn())
 });

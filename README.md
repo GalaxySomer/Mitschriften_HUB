@@ -103,3 +103,16 @@ Die Blöcke haben das Format der Skriva-Blöcke (`{ type: "chart", chart: {...} 
 Mit einem festen Namen (früher `HUB`) teilten sich alle Starts denselben Ordner unter `%TEMP%`. Ein zweiter Doppelklick
 auf HUB.exe, während der HUB im Hintergrund lief (oder das Selbst-Update), löschte beim Beenden die Programmdateien des
 laufenden HUB. Neue App-Fenster zeigten dann den Seitenkopf und Skripte als Text, weil Chromiums Grundstile fehlten.
+
+## App-Umschalter
+
+Jede App setzt einen leeren Platzhalter `<span id="hub-switcher"></span>` in ihre Kopfzeile. Der HUB füllt ihn über `preload.js`
+mit einem Knopf, der alle installierten Apps und „HUB öffnen“ zeigt (mit Hinweis auf Updates). So wechselt man zu einer
+anderen App, ohne die aktuelle zu schließen. Ältere HUB-Versionen lassen den Platzhalter leer, die App setzt ihn per CSS
+auf `display: none`, solange er nicht die Klasse `on` hat.
+
+## Automatische Update-Prüfung
+
+Beim Start, alle 5 Minuten (auch im Hintergrund) und sobald man den HUB oder eine App nach vorne holt (frühestens eine
+Minute nach der letzten Prüfung). Anfragen an die GitHub-API laufen mit ETag, unveränderte Antworten zählen nicht gegen
+das Limit. Neue Updates meldet der HUB einmal als Windows-Benachrichtigung und im Infobereich.

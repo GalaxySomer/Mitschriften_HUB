@@ -5,7 +5,7 @@
 "use strict";
 // Selbst-Update, zweiter Teil: diese (neue) exe ersetzt die alte und startet sie, sonst nichts
 if (process.argv.some(a => a.startsWith("--finish-update="))) { require("./update-helper"); return; }
-const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents } = require("electron");
+const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents, Notification } = require("electron");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { pathToFileURL } = require("url");
 const { spawn, execFile } = require("child_process");
@@ -48,9 +48,16 @@ function migrate() {
   catch (e) { setCfg({ dirs: Object.assign({}, cfg().dirs, { skriva: old }) }); }   // anderes Laufwerk o. ä.: am alten Ort weiterbenutzen
 }
 
+// GitHub-API mit ETag: unveränderte Antworten (304) zählen nicht gegen das Limit von 60 Anfragen pro Stunde,
+// so kann der HUB oft nach Updates suchen
+const etags = new Map();   // URL → { etag, buffer }
 async function httpGet(url, opts = {}) {
-  const r = await net.fetch(url, { headers: Object.assign({ "User-Agent": "HUB-Launcher" }, opts.headers || {}), cache: "no-store" });
+  const api = /^https:\/\/api\.github\.com\//.test(url), key = url + "\n" + JSON.stringify(opts.headers || {}), old = api ? etags.get(key) : null;
+  const headers = Object.assign({ "User-Agent": "HUB-Launcher" }, opts.headers || {}, old ? { "If-None-Match": old.etag } : {});
+  const r = await net.fetch(url, { headers, cache: "no-store" });
+  if (r.status === 304 && old) { const buffer = old.buffer; return { ok: true, status: 200, buffer, get text() { return buffer.toString("utf8"); } }; }
   const buffer = Buffer.from(await r.arrayBuffer());
+  if (api && r.ok && r.headers.get("etag")) etags.set(key, { etag: r.headers.get("etag"), buffer });
   return { ok: r.ok, status: r.status, buffer, get text() { return buffer.toString("utf8"); } };
 }
 // Download mit Fortschritt (für die neue HUB.exe)
@@ -73,6 +80,7 @@ const inst = id => { const a = appById(id); return new Installer({ dir: installD
 
 /* ---------- Fenster ---------- */
 let hubWin = null, tray = null, quitting = false;
+let UPD = { hub: false, apps: [] };   // gefundene Updates, meldet die HUB-Oberfläche
 const runs = new Map();     // laufende Apps: id → { app, win, ready }
 const wcApp = new Map();    // webContents-ID → App-ID (auch Unterfenster einer App)
 const icon = path.join(__dirname, "icon.png");
@@ -126,7 +134,8 @@ function createTray() {
 function updateTray() {
   if (!tray) return;
   const inst = APPS.filter(a => inst2(a.id));
-  const items = [{ label: "HUB öffnen", click: () => showHub() }, { type: "separator" }];
+  const nUpd = (UPD.hub ? 1 : 0) + UPD.apps.length;
+  const items = [{ label: "HUB öffnen", click: () => showHub() }, ...(nUpd ? [{ label: nUpd === 1 ? "1 Update verfügbar" : nUpd + " Updates verfügbar", click: () => showHub({ view: "updates" }) }] : []), { type: "separator" }];
   if (inst.length) inst.forEach(a => {
     const on = runs.has(a.id);
     items.push({ label: on ? "● " + a.name + " anzeigen" : a.name + " starten", icon: nativeImage.createFromPath(appIcon(a)).resize({ width: 16, height: 16 }), click: () => trayOpen(a.id) });
@@ -153,7 +162,8 @@ function trayOpen(id) {
 }
 function quitApp(id) { const r = runs.get(id); if (r && !r.win.isDestroyed()) r.win.close(); }
 function quitAll() { quitting = true; app.quit(); }
-function broadcastRunning() { send("hub:running", [...runs.keys()]); updateTray(); }
+const navChanged = () => { for (const r of runs.values()) if (r.win && !r.win.isDestroyed()) r.win.webContents.send("nav:changed"); };
+function broadcastRunning() { send("hub:running", [...runs.keys()]); updateTray(); navChanged(); }
 const sendPrefs = () => send("hub:prefs", { background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32" });
 
 /* ---------- Schnittstelle für die HUB-Oberfläche ---------- */
@@ -398,6 +408,24 @@ ipcMain.handle("hub:setPassword", (e, id, oldPw, newPw) => {
 });
 // Design für die laufende App (Skriva fragt beim Start danach und meldet Änderungen über 🎨 zurück)
 const appOf = wc => appById(wcApp.get(wc.id)) || null;
+/* ---------- Zwischen Apps wechseln (App-Umschalter in den App-Fenstern) ---------- */
+ipcMain.on("nav:list", e => {
+  const cur = appOf(e.sender);
+  e.returnValue = { hubUpdate: !!UPD.hub, apps: APPS.filter(a => inst2(a.id)).map(a => ({ id: a.id, name: a.name, icon: iconUrl(a), running: runs.has(a.id), current: !!cur && cur.id === a.id, update: UPD.apps.includes(a.id) })) };
+});
+ipcMain.on("nav:open", (e, id) => { if (id === "hub") showHub(); else if (id === "updates") showHub({ view: "updates" }); else if (appById(id)) trayOpen(id); });
+// neue Updates: merken und einmal als Windows-Benachrichtigung zeigen (nur wenn der HUB nicht vorne ist)
+const told = new Set();
+ipcMain.handle("hub:updates", (e, u) => {
+  UPD = { hub: u && u.hub ? String(u.hub) : false, apps: (u && Array.isArray(u.apps) ? u.apps : []).map(x => String(x.id)) };
+  const fresh = [...(UPD.hub ? [{ key: "hub@" + UPD.hub, name: "HUB " + UPD.hub }] : []), ...((u && u.apps) || []).map(x => ({ key: x.id + "@" + x.version, name: (appById(x.id) || { name: x.id }).name + " " + x.version }))].filter(x => !told.has(x.key));
+  fresh.forEach(x => told.add(x.key));
+  updateTray(); navChanged();
+  if (!fresh.length || (hubWin && hubWin.isVisible() && hubWin.isFocused()) || !Notification.isSupported()) return;
+  const n = new Notification({ title: fresh.length === 1 ? "Update verfügbar: " + fresh[0].name : fresh.length + " Updates verfügbar", body: fresh.length === 1 ? "Klicke hier, um es im HUB zu installieren." : fresh.map(x => x.name).join(", "), icon });
+  n.on("click", () => showHub({ view: "updates" }));
+  n.show();
+});
 ipcMain.on("design-get", e => { const a = appOf(e.sender); e.returnValue = a ? (appCfg(a.id).design || null) : null; });
 ipcMain.on("design-set", (e, d) => { const a = appOf(e.sender); if (a && (d === "modern" || d === "classic")) setAppCfg(a.id, { design: d }); });
 
@@ -462,6 +490,7 @@ function createAppWindow(a, onReady) {
   // erst zeigen, wenn der Startbildschirm fertig ist (maximize() würde das Fenster sofort zeigen)
   win.once("ready-to-show", () => onReady(() => { if (st.maximized) win.maximize(); win.show(); }));
   win.on("close", () => saveWinState(a, win));
+  win.on("focus", () => send("hub:poke"));   // HUB sucht ggf. nach Updates
   win.on("closed", () => {
     wcApp.delete(wcId);
     runs.delete(a.id);

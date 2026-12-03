@@ -252,19 +252,24 @@ ipcMain.handle("hub:selfInstall", async () => {
   const exe = hubExe();
   if (!exe) { shell.openExternal(selfInfo.page); return { ok: false, error: "Diese HUB-Version kann sich nicht selbst austauschen. Die Release-Seite wurde geöffnet." }; }
   busy = true;
+  let tmp;
   try {
-    await selfUpdate.download({ asset: selfInfo.asset, exe, stream: httpStream, onProgress: p => send("hub:progress", p) });
+    tmp = await selfUpdate.download({ asset: selfInfo.asset, exe, stream: httpStream, onProgress: p => send("hub:progress", p) });
     send("hub:progress", { phase: "finish" });
-    selfUpdate.swap(exe);
+    if (process.platform !== "win32") selfUpdate.swap(exe);
   } catch (err) {
     busy = false;
     const msg = String(err && err.message || err);
     if (/EPERM|EACCES|EBUSY/.test(msg)) { shell.openExternal(selfInfo.page); return { ok: false, error: "Der HUB darf seine Datei hier nicht ersetzen (" + path.dirname(exe) + "). Bitte die neue HUB.exe von der Release-Seite laden, sie ist geöffnet." }; }
     return { ok: false, error: msg };
   }
-  // neu starten: kurz warten, damit die alte portable exe ihren Entpack-Ordner aufräumen kann
-  if (process.platform === "win32") spawn("cmd.exe", ["/d", "/c", "ping -n 3 127.0.0.1 >nul & start \"\" \"" + exe + "\""], { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
-  else spawn(exe, [], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  // Windows: austauschen erst, wenn der HUB beendet ist (die portable exe ist bis dahin gesperrt), dann neu starten
+  if (process.platform === "win32") {
+    const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    spawn(fs.existsSync(ps) ? ps : "powershell.exe", selfUpdate.swapLaterArgs({ exe, tmp }), { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
+  } else spawn(exe, [], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  quitting = true;
+  for (const w of BrowserWindow.getAllWindows()) { try { w.destroy(); } catch (e) {} }
   setTimeout(() => app.exit(0), 300);
   return { ok: true };
 });
@@ -543,6 +548,7 @@ app.whenReady().then(() => {
   setTimeout(() => selfUpdate.cleanup(hubExe()), 8000);   // falls die alte exe beim ersten Versuch noch lief
   createTray();
   createHub(!startHidden);
+  if (process.argv.includes("--after-update=failed")) setTimeout(() => { const o = { type: "warning", title: "HUB", message: "Das HUB-Update ließ sich nicht einspielen.", detail: "Die HUB.exe in " + path.dirname(hubExe() || "") + " war gesperrt. Unter „Updates“ kannst du es noch einmal versuchen oder die neue HUB.exe von der Release-Seite laden." }; (hubWin && !hubWin.isDestroyed() ? dialog.showMessageBox(hubWin, o) : dialog.showMessageBox(o)).catch(() => {}); }, 1500);
 });
 // Fenster zu: im Hintergrund weiterlaufen (Infobereich), sonst beenden
 app.on("window-all-closed", () => { if (!bg() || quitting) app.quit(); });

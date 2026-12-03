@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="h-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#232733"/><stop offset="1" stop-color="#111318"/></linearGradient>
+    <linearGradient id="h-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f7cff"/><stop offset="1" stop-color="#7b4dff"/></linearGradient>
+    <linearGradient id="h-b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22c3a6"/><stop offset="1" stop-color="#1b8f7a"/></linearGradient>
+    <linearGradient id="h-c" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8a5c"/><stop offset="1" stop-color="#ff4f7b"/></linearGradient>
+    <linearGradient id="h-d" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd166"/><stop offset="1" stop-color="#f4a62a"/></linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#h-bg)"/>
+  <rect x="56" y="56" width="66" height="66" rx="18" fill="url(#h-a)"/>
+  <rect x="134" y="56" width="66" height="66" rx="18" fill="url(#h-b)"/>
+  <rect x="56" y="134" width="66" height="66" rx="18" fill="url(#h-c)"/>
+  <rect x="134" y="134" width="66" height="66" rx="33" fill="url(#h-d)"/>
+</svg>

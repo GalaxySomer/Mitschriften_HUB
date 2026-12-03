@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="sk-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f7cff"/>
+      <stop offset="1" stop-color="#7b4dff"/>
+    </linearGradient>
+    <linearGradient id="sk-pen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e4e9ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#sk-bg)"/>
+  <!-- Seite mit Linien -->
+  <rect x="62" y="52" width="132" height="152" rx="16" fill="#ffffff" opacity=".16"/>
+  <!-- S als Schreibschwung -->
+  <path d="M168 84c-8-14-24-22-42-22-24 0-42 13-42 32 0 40 88 26 88 66 0 20-19 34-45 34-20 0-37-9-46-24"
+        fill="none" stroke="url(#sk-pen)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Federspitze -->
+  <circle cx="81" cy="170" r="11" fill="#ffd166"/>
+</svg>

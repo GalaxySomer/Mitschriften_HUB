@@ -1,0 +1,22 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Eingabe</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; height: 100%; font: 14px "Segoe UI", system-ui, sans-serif; color: #1f2933; background: #fff; }
+  form { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; box-sizing: border-box; height: 100%; }
+  label { white-space: pre-wrap; }
+  input { font: inherit; padding: 6px 9px; border: 1px solid #d5dbe3; border-radius: 6px; outline: none; }
+  input:focus { border-color: #2f6fde; box-shadow: 0 0 0 3px #e5eefc; }
+  .b { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
+  button { font: inherit; padding: 5px 14px; border: 1px solid #d5dbe3; border-radius: 6px; background: #fff; cursor: pointer; }
+  button.p { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+</style></head><body>
+<form id="f"><label id="m" for="v"></label><input id="v" autocomplete="off" spellcheck="false">
+<div class="b"><button type="button" id="c">Abbrechen</button><button type="submit" class="p">OK</button></div></form>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("m").textContent = q.get("m") || "";
+  const v = document.getElementById("v"); v.value = q.get("d") || ""; v.focus(); v.select();
+  document.getElementById("f").onsubmit = e => { e.preventDefault(); promptApi.done(v.value); };
+  document.getElementById("c").onclick = () => promptApi.done(null);
+  addEventListener("keydown", e => { if (e.key === "Escape") promptApi.done(null); });
+</script></body></html>

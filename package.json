@@ -1,0 +1,60 @@
+{
+  "name": "hub-launcher",
+  "productName": "HUB",
+  "version": "2.2.0",
+  "description": "HUB – installiert, aktualisiert und startet Apps wie Skriva",
+  "main": "main.js",
+  "author": "HUB",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8",
+    "resedit": "^2.0.0",
+    "pe-library": "^1.0.0"
+  },
+  "build": {
+    "appId": "de.hub.launcher",
+    "productName": "HUB",
+    "artifactName": "HUB.exe",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "hub-preload.js",
+      "prompt-preload.js",
+      "hub.html",
+      "prompt.html",
+      "splash.html",
+      "apps.json",
+      "icon.png",
+      "assets/**/*",
+      "lib/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "requestExecutionLevel": "user",
+      "unpackDirName": "HUB"
+    }
+  },
+  "hubRepo": "GalaxySomer/Mitschriften_HUB"
+}

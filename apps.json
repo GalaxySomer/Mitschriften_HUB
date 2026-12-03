@@ -1,0 +1,11 @@
+[
+ {
+  "id": "skriva",
+  "name": "Skriva",
+  "tagline": "Mitschriften mit Formeln, Tabellen, Lern-Apps, Gesetzen, Python und AVR-Assembler",
+  "category": "Lernen & Notizen",
+  "repo": "GalaxySomer/Skriva",
+  "branch": "main",
+  "color": "#5b6cff"
+ }
+]

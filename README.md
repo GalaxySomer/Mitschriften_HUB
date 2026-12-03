@@ -96,3 +96,10 @@ Jede App bekommt in `window.hubLink` (aus `preload.js`):
 | `dragging(json)`, `takeDrag()` | Ersatzweg für Drag & Drop zwischen den Fenstern |
 
 Die Blöcke haben das Format der Skriva-Blöcke (`{ type: "chart", chart: {...} }` usw.).
+
+## Entpack-Ordner der portablen exe
+
+`build.portable.unpackDirName` steht auf `true`. Damit entpackt jeder Start von HUB.exe in einen eigenen temporären Ordner.
+Mit einem festen Namen (früher `HUB`) teilten sich alle Starts denselben Ordner unter `%TEMP%`. Ein zweiter Doppelklick
+auf HUB.exe, während der HUB im Hintergrund lief (oder das Selbst-Update), löschte beim Beenden die Programmdateien des
+laufenden HUB. Neue App-Fenster zeigten dann den Seitenkopf und Skripte als Text, weil Chromiums Grundstile fehlten.

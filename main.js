@@ -431,6 +431,54 @@ ipcMain.handle("hub:setPassword", (e, id, oldPw, newPw) => {
 });
 // Design für die laufende App (Skriva fragt beim Start danach und meldet Änderungen über 🎨 zurück)
 const appOf = wc => appById(wcApp.get(wc.id)) || null;
+/* ---------- Ordnerzugriff für Apps ----------
+   Eine App (z. B. Skriva) speichert ihre Dateien in einem Ordner, den der Nutzer einmal auswählt. Der HUB merkt sich
+   den Pfad je App, beim nächsten Start ist der Ordner sofort wieder offen. Zugriff nur innerhalb dieses Ordners. */
+const fsp = fs.promises;
+function rootOf(e) {
+  const a = appOf(e.sender), r = a && appCfg(a.id).root;
+  if (!r) throw new Error("Es ist noch kein Ordner ausgewählt.");
+  return r;
+}
+function inRoot(e, parts) {
+  const root = rootOf(e);
+  if (!Array.isArray(parts) || parts.some(p => typeof p !== "string" || !p || p === "." || p === ".." || /[\\/]/.test(p) || p.includes("\0"))) throw new Error("Ungültiger Pfad.");
+  const full = path.resolve(root, ...parts);
+  const rel = path.relative(root, full);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("Ungültiger Pfad.");
+  return full;
+}
+const fsErr = er => { const err = new Error(er.message); err.name = er.code === "ENOENT" ? "NotFoundError" : er.code === "ENOTDIR" || er.code === "EISDIR" ? "TypeMismatchError" : er.name || "Error"; return err; };
+const fsCall = fn => async (e, ...args) => { try { return { ok: true, v: await fn(e, ...args) }; } catch (er) { return { ok: false, name: fsErr(er).name, error: er.message }; } };
+const rootInfo = r => r ? { path: r, name: path.basename(r) || r } : null;
+ipcMain.handle("fs:root", fsCall(e => { const a = appOf(e.sender), r = a && appCfg(a.id).root; return r && fs.existsSync(r) ? rootInfo(r) : null; }));
+ipcMain.handle("fs:pick", fsCall(async e => {
+  const a = appOf(e.sender); if (!a) throw new Error("Unbekannte App.");
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const old = appCfg(a.id).root;
+  const r = await dialog.showOpenDialog(w, { title: "Ordner für " + a.name + " auswählen", defaultPath: old || app.getPath("documents"), properties: ["openDirectory", "createDirectory", "promptToCreate"], buttonLabel: "Ordner auswählen" });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  await fsp.mkdir(dir, { recursive: true });
+  setAppCfg(a.id, { root: dir });
+  return rootInfo(dir);
+}));
+ipcMain.handle("fs:list", fsCall(async (e, parts) => (await fsp.readdir(inRoot(e, parts), { withFileTypes: true }))
+  .filter(d => d.isDirectory() || d.isFile()).map(d => ({ name: d.name, kind: d.isDirectory() ? "dir" : "file" }))));
+ipcMain.handle("fs:stat", fsCall(async (e, parts) => { try { const st = await fsp.stat(inRoot(e, parts)); return { kind: st.isDirectory() ? "dir" : "file", size: st.size, mtime: st.mtimeMs }; } catch (er) { if (er.code === "ENOENT") return null; throw er; } }));
+ipcMain.handle("fs:read", fsCall(async (e, parts) => { const f = inRoot(e, parts); const st = await fsp.stat(f); if (st.isDirectory()) { const er = new Error("Ist ein Ordner"); er.code = "EISDIR"; throw er; } return { data: await fsp.readFile(f), mtime: st.mtimeMs }; }));
+ipcMain.handle("fs:write", fsCall(async (e, parts, data) => {
+  const f = inRoot(e, parts), tmp = f + ".hub-tmp";
+  await fsp.writeFile(tmp, Buffer.from(data));
+  try { await fsp.rename(tmp, f); } catch (er) { await fsp.copyFile(tmp, f); await fsp.unlink(tmp).catch(() => {}); }   // Windows: Ziel gesperrt o. ä.
+  return true;
+}));
+ipcMain.handle("fs:touch", fsCall(async (e, parts) => { const f = inRoot(e, parts); if (!fs.existsSync(f)) await fsp.writeFile(f, ""); return true; }));
+ipcMain.handle("fs:mkdir", fsCall(async (e, parts) => { await fsp.mkdir(inRoot(e, parts), { recursive: true }); return true; }));
+ipcMain.handle("fs:remove", fsCall(async (e, parts) => { if (!parts.length) throw new Error("Der Ordner selbst kann nicht gelöscht werden."); await fsp.rm(inRoot(e, parts), { recursive: true, force: false }); return true; }));
+ipcMain.handle("fs:move", fsCall(async (e, from, to) => { if (!from.length || !to.length) throw new Error("Ungültiger Pfad."); await fsp.rename(inRoot(e, from), inRoot(e, to)); return true; }));
+ipcMain.handle("fs:reveal", fsCall(async (e, parts) => { shell.showItemInFolder(inRoot(e, parts)); return true; }));
+
 /* ---------- Zwischen Apps wechseln (App-Umschalter in den App-Fenstern) ---------- */
 ipcMain.on("nav:list", e => {
   const cur = appOf(e.sender);

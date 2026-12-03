@@ -122,3 +122,10 @@ das Limit. Neue Updates meldet der HUB einmal als Windows-Benachrichtigung und i
 Unter „Über den HUB“ oder im Infobereich lässt sich eine Verknüpfung `HUB.lnk` auf dem Desktop anlegen. Sie zeigt auf HUB.exe.
 Das Selbst-Update ersetzt HUB.exe an derselben Stelle, und bei jedem Start frischt der HUB die Verknüpfung auf (falls HUB.exe
 verschoben wurde). Läuft der HUB schon, holt ein Doppelklick den laufenden HUB nach vorne.
+
+## Ordnerzugriff für Apps
+
+Apps arbeiten nicht mit der Ordnerauswahl des Browsers (die nach jedem Neustart erneut um Erlaubnis bittet), sondern über
+`window.hubFs` aus `preload.js`. Der Nutzer wählt den Ordner einmal im Windows-Dialog, der HUB speichert den Pfad je App in
+`hub.json` (`apps.<id>.root`). Alle Zugriffe (`list`, `stat`, `read`, `write`, `mkdir`, `remove`, `move`) sind auf diesen
+Ordner beschränkt; Pfade kommen als Liste von Namen, `..` und Trennzeichen werden abgelehnt.

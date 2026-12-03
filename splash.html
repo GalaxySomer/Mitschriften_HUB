@@ -43,6 +43,10 @@
   document.getElementById("tag").textContent = q.get("tag") || "";
   document.getElementById("ver").textContent = "Version " + (q.get("v") || "");
   document.getElementById("repo").textContent = "github.com/" + (q.get("repo") || "");
+  // Farben der App (z. B. Diaplot türkis/blau)
+  const c1 = q.get("color"), c2 = q.get("color2");
+  if (/^#[0-9a-f]{6}$/i.test(c1 || "") && /^#[0-9a-f]{6}$/i.test(c2 || ""))
+    document.querySelector(".card").style.background = "radial-gradient(120% 90% at 0% 0%, " + c1 + " 0%, " + c1 + "00 55%), radial-gradient(90% 80% at 100% 100%, " + c2 + " 0%, " + c2 + "00 60%), #14161f";
 </script>
 </body>
 </html>

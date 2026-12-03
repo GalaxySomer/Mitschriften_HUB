@@ -6,6 +6,19 @@
   "category": "Lernen & Notizen",
   "repo": "GalaxySomer/Skriva",
   "branch": "main",
-  "color": "#5b6cff"
+  "color": "#5b6cff",
+  "host": "mitschriften",
+  "color2": "#8a4dff"
+ },
+ {
+  "id": "diaplot",
+  "name": "Diaplot",
+  "tagline": "Diagramme, Koordinatensysteme und Grafiken – per Drag & Drop in deine Mitschriften",
+  "category": "Grafik & Diagramme",
+  "repo": "GalaxySomer/Diaplot",
+  "branch": "main",
+  "color": "#14a89e",
+  "color2": "#3a6cf4",
+  "designs": false
  }
 ]

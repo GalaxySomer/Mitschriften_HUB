@@ -10,7 +10,7 @@ ResEdit.Resource.IconGroupEntry.replaceIconsForResource(res.entries, gid, lang, 
 const vi = ResEdit.Resource.VersionInfo.fromEntries(res.entries)[0];
 if (vi) {
   vi.setStringValues({ lang: 1033, codepage: 1200 }, { FileDescription: "HUB", ProductName: "HUB", CompanyName: "HUB", OriginalFilename: "HUB.exe", InternalName: "HUB", LegalCopyright: "" });
-  vi.setFileVersion(2, 2, 0, 0); vi.setProductVersion(2, 2, 0, 0);
+  vi.setFileVersion(2, 3, 0, 0); vi.setProductVersion(2, 3, 0, 0);
   vi.outputToResourceEntries(res.entries);
 }
 res.outputResource(exe);

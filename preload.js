@@ -29,6 +29,21 @@ contextBridge.exposeInMainWorld("hubLink", {
   installed: id => ipcRenderer.sendSync("link:installed", id),
   running: () => ipcRenderer.sendSync("link:running")
 });
+// Ordnerzugriff über den HUB: der gewählte Ordner bleibt je App gespeichert (siehe main.js „Ordnerzugriff“)
+const fsc = (ch, ...a) => ipcRenderer.invoke(ch, ...a).then(r => { if (r && r.ok) return r.v; const er = new Error((r && r.error) || "Fehler"); er.name = (r && r.name) || "Error"; throw er; });
+contextBridge.exposeInMainWorld("hubFs", {
+  root: () => fsc("fs:root"),
+  pick: () => fsc("fs:pick"),
+  list: parts => fsc("fs:list", parts),
+  stat: parts => fsc("fs:stat", parts),
+  read: parts => fsc("fs:read", parts),
+  write: (parts, data) => fsc("fs:write", parts, data),
+  touch: parts => fsc("fs:touch", parts),
+  mkdir: parts => fsc("fs:mkdir", parts),
+  remove: parts => fsc("fs:remove", parts),
+  move: (from, to) => fsc("fs:move", from, to),
+  reveal: parts => fsc("fs:reveal", parts)
+});
 // App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
 // Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.
 contextBridge.exposeInMainWorld("hubNav", {

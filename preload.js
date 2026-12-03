@@ -63,6 +63,19 @@ contextBridge.exposeInMainWorld("hubPy", {
   onLog: fn => { const h = (e, v) => fn(String(v)); ipcRenderer.on("py:log", h); return () => ipcRenderer.removeListener("py:log", h); },
   onProgress: fn => { const h = (e, v) => fn(v); ipcRenderer.on("py:progress", h); return () => ipcRenderer.removeListener("py:progress", h); }
 });
+// Arduino (ab HUB 2.6.0, für Assemblix): Anschlüsse, Board prüfen, Hochladen mit avrdude, serielle Verbindung. Siehe main.js „Arduino für Apps“
+const ardc = (ch, ...a) => ipcRenderer.invoke(ch, ...a).then(r => { if (r && r.ok) return r.v; throw new Error((r && r.error) || "Fehler"); });
+contextBridge.exposeInMainWorld("hubArduino", {
+  ports: () => ardc("ard:ports"),
+  check: o => ardc("ard:check", o),
+  flash: o => ardc("ard:flash", o),
+  tool: () => ardc("ard:tool"),
+  onLog: fn => { const h = (e, t) => fn(String(t)); ipcRenderer.on("ard:log", h); return () => ipcRenderer.removeListener("ard:log", h); },
+  serialOpen: o => ardc("serial:open", o),
+  serialWrite: (id, text) => ipcRenderer.invoke("serial:write", id, String(text)),
+  serialClose: id => ipcRenderer.invoke("serial:close", id),
+  onSerial: fn => { const h = (e, v) => fn(v); ipcRenderer.on("serial:event", h); return () => ipcRenderer.removeListener("serial:event", h); }
+});
 // Eigene Einstellungen der App aus den App-Einstellungen im HUB (ab 2.5.1)
 contextBridge.exposeInMainWorld("hubApp", {
   options: () => ipcRenderer.sendSync("app:options"),

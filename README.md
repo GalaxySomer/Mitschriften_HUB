@@ -1,6 +1,6 @@
 # HUB
 
-Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften), [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken) und [Codia](https://github.com/GalaxySomer/Codia) (Python-IDE).
+Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften), [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken) [Codia](https://github.com/GalaxySomer/Codia) (Python-IDE) und [Assemblix](https://github.com/GalaxySomer/Assemblix) (AVR-Assembler, Arduino-Simulation und echter Arduino).
 
 ## Für Benutzer
 
@@ -28,7 +28,8 @@ lib/catalog.js      App-Katalog von GitHub laden und prüfen
 lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
 lib/python.js       Python finden oder laden, Umgebung .venv anlegen, pip, reine Pakete für Pyodide (für Codia und Skriva)
-preload.js          Brücke für die laufenden Apps (Dialoge, PDF, avrdude, Design, hubLink für die Verbindung zwischen den Apps)
+lib/arduino.js      Arduino am PC: Anschlüsse finden, Board prüfen und hochladen mit avrdude, serielle Verbindung (für Assemblix)
+preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink für die Verbindung zwischen den Apps)
 ```
 
 Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest aus `app/features.json`).
@@ -165,3 +166,19 @@ Der HUB zeigt sie unter **App → Einstellungen** als Auswahlkarten mit kleinem 
 | `openSettings()` | öffnet im HUB die Einstellungen dieser App |
 
 Codia nutzt das für Einsteiger-/Programmierer-Version und hell/dunkel.
+
+## Arduino für Apps (ab 2.6.0)
+
+`window.hubArduino` aus `preload.js`, umgesetzt in `main.js` („Arduino für Apps“) und `lib/arduino.js`. Assemblix nutzt das für Scan, Hochladen und den seriellen Monitor. Alle Aufrufe geben `{ ok, v }` oder `{ ok: false, error }` zurück.
+
+| Aufruf | Zweck |
+|---|---|
+| `ports()` | Anschlüsse mit `{ port, name, vid, pid, maker, board, kind }`. Windows über WMI (mit USB-Kennung, daraus das Board), Linux `/dev/ttyACM*` und `/dev/ttyUSB*`, macOS `/dev/cu.*` |
+| `check({ port, part?, prog?, bauds? })` | avrdude liest nur die Signatur über den Bootloader (das Programm bleibt), probiert 115200 und 57600 Baud. Ergebnis `{ ok, port, baud, signature, chip, supported }` |
+| `flash({ port, hex, baud })` | Intel-HEX hochladen (`-U flash:w`), Ausgabe über `onLog` |
+| `tool()` | gefundenes avrdude (`{ exe }`) oder `null` |
+| `serialOpen({ port, baud })` → `id`, `serialWrite(id, text)`, `serialClose(id)`, `onSerial(fn)` | serielle Verbindung; Ereignisse `{ id, kind: "open" \| "data" \| "error" \| "close", data, text }`, `data` als Latin-1-Text |
+
+avrdude kommt aus dem Ordner `features/*/tools` der aufrufenden App, sonst aus Assemblix, sonst (ältere Skriva-Versionen) aus Skriva; unter Linux und macOS auch aus dem `PATH`. Es läuft immer nur ein avrdude gleichzeitig, und ein Anschluss mit offenem seriellen Monitor wird nicht angefasst. Die serielle Verbindung läuft unter Windows über `System.IO.Ports` in PowerShell (keine nativen Module), unter Linux und macOS über `stty` und das Gerät als Datei. Zum Testen ohne Board nimmt `HUB_ARDUINO_TEST_PORTS=/dev/pts/3` zusätzliche Anschlüsse in die Liste auf.
+
+Die älteren Aufrufe `mitschriftenNative.avrPorts/avrFlash` von Skriva bis 2.6.1 funktionieren weiter.

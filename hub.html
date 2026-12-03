@@ -235,6 +235,15 @@
   .pv.modern .pv-side { padding: 6px; background: rgba(255,255,255,.6); }
   .pv.modern .pv-side i { height: 7px; background: linear-gradient(90deg, #5b6cff, #7b5cff); border-radius: 99px; }
   .pv.modern .pv-page { margin: 8px 12px 0; background: #fff; border-radius: 10px 10px 0 0; box-shadow: 0 4px 12px rgba(23,26,44,.08); }
+  /* eigene Einstellungen einer App (aus dem Manifest) */
+  .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 260px)); gap: 12px; }
+  .opv { width: 100%; height: 92px; border-radius: 9px; display: grid; grid-template-columns: 26% 1fr; grid-template-rows: 14px 1fr 9px; overflow: hidden; border: 1px solid rgba(0,0,0,.08); }
+  .opv i { display: block; }
+  .opv .t { grid-column: 1 / 3; } .opv .f { grid-column: 1 / 3; }
+  .opv .s { padding: 6px 5px; display: flex; flex-direction: column; gap: 4px; } .opv .s i { height: 4px; border-radius: 2px; opacity: .55; }
+  .opv .e { padding: 7px 8px; display: flex; flex-direction: column; gap: 5px; } .opv .e i { height: 4px; border-radius: 2px; }
+  .opv.big .e i { height: 6px; } .opv.big .e { gap: 8px; }
+  .opv .ic { display: grid; place-items: center; font-size: 30px; grid-column: 1 / 3; grid-row: 1 / 4; }
   .pw-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   .pw-row input, .lock input { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 12px; font: inherit; min-width: 200px; }
   .pw-row input:focus, .lock input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,93,255,.15); }
@@ -317,6 +326,7 @@
         </div>
         <div class="msg" id="dsgMsg"></div>
       </div>
+      <div id="appOpts"></div>
       <div class="set-card">
         <h3>Passwortschutz</h3><p>Die App öffnet sich erst, wenn das Passwort eingegeben wurde.</p>
         <div id="pwState" class="switch"></div>
@@ -623,10 +633,11 @@ function renderSettings(a) {
   const s = S[a.id] || { design: "classic", password: false }, i = a.installed;
   document.querySelector(".designs").closest(".set-card").hidden = a.designs === false;
   const hasModern = !!(i && i.features.includes("modern"));
-  document.querySelectorAll(".dsg").forEach(b => { b.classList.toggle("on", b.dataset.design === s.design); b.disabled = !i; });
+  document.querySelectorAll(".designs .dsg").forEach(b => { b.classList.toggle("on", b.dataset.design === s.design); b.disabled = !i; });
   $("modernChip").hidden = !i || hasModern;
   if (!i) $("dsgMsg").textContent = "Erst installieren, dann lässt sich das Design wählen.";
   else if (!$("dsgMsg").dataset.keep) $("dsgMsg").textContent = "";
+  renderOpts(a, s);
   $("pwState").innerHTML = s.password ? "🔒 Passwortschutz ist an" : "🔓 Kein Passwort";
   $("pwOld").hidden = !(s.password && (pwMode === "change" || pwMode === "remove"));
   $("pwNewRow").hidden = !(pwMode === "set" || pwMode === "change");
@@ -643,6 +654,29 @@ document.querySelector(".designs").addEventListener("click", async e => {
   await hub.setDesign(a.id, d); S[a.id].design = d;
   $("dsgMsg").className = "msg ok"; $("dsgMsg").textContent = "Gespeichert. Gilt beim nächsten Öffnen von " + a.name + ".";
   $("dsgMsg").dataset.keep = 1; render();
+});
+// Einstellungen, die eine App in ihrem Manifest beschreibt (z. B. Codia: Einsteiger/Programmierer, Hell/Dunkel)
+function optPreview(c) {
+  const p = c.preview;
+  if (!p) return '<span class="opv"><span class="ic">' + esc(c.icon || "⚙") + "</span></span>";
+  const col = k => /^#[0-9a-f]{3,8}$/i.test(p[k] || "") ? p[k] : "#ccc";
+  const lines = [70, 45, 82, 30, 60].map((w, i) => '<i style="width:' + w + "%;margin-left:" + (i % 2 ? 10 : 0) + "%;background:" + (i % 3 === 1 ? col("accent") : col("text")) + '"></i>').join("");
+  return '<span class="opv' + (p.big ? " big" : "") + '" style="background:' + col("bg") + ';border-radius:' + (p.round ? 14 : 5) + 'px"><i class="t" style="background:' + col("bar") + '"></i><span class="s" style="background:' + col("side") + '"><i style="background:' + col("text") + '"></i><i style="background:' + col("text") + '"></i></span><span class="e">' + lines + '</span><i class="f" style="background:' + col("accent") + '"></i></span>';
+}
+function renderOpts(a, s) {
+  const list = a.installed && Array.isArray(a.installed.manifest.settings) ? a.installed.manifest.settings : [];
+  const cur = (s && s.options) || {};
+  $("appOpts").innerHTML = list.map(o => '<div class="set-card"><h3>' + esc(o.title || o.id) + "</h3>" + (o.desc ? "<p>" + esc(o.desc) + "</p>" : "") + '<div class="opts">' +
+    (o.choices || []).map(c => '<button class="dsg' + ((cur[o.id] || o.default) === c.id ? " on" : "") + '" data-opt="' + esc(o.id) + '" data-val="' + esc(c.id) + '">' + optPreview(c) + "<b>" + esc(c.name || c.id) + "</b>" + (c.desc ? "<small>" + esc(c.desc) + "</small>" : "") + "</button>").join("") +
+    '</div><div class="msg" data-optmsg="' + esc(o.id) + '"></div></div>').join("");
+}
+$("appOpts").addEventListener("click", async e => {
+  const b = e.target.closest("[data-opt]"); if (!b) return;
+  const a = A(cur), r = await hub.setOption(a.id, b.dataset.opt, b.dataset.val);
+  if (!r.ok) return;
+  S[a.id].options = r.options; render();
+  const m = document.querySelector('[data-optmsg="' + b.dataset.opt + '"]');
+  if (m) { m.className = "msg ok"; m.textContent = RUN.has(a.id) ? "Gespeichert und in " + a.name + " sofort umgestellt." : "Gespeichert. Gilt beim nächsten Öffnen von " + a.name + "."; }
 });
 $("pwActs").addEventListener("click", async e => {
   const b = e.target.closest("[data-pw]"); if (!b) return;
@@ -786,6 +820,7 @@ hub.onGoto(g => {
   const a = A(g.id);
   if (!sel[a.id] || !sel[a.id].size) sel[a.id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id)));
   go("app", g.id);
+  if (g.tab) { tab = g.tab; render(); }
   if (g.lock && a.installed) showLock(a);
 });
 

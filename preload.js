@@ -63,6 +63,12 @@ contextBridge.exposeInMainWorld("hubPy", {
   onLog: fn => { const h = (e, v) => fn(String(v)); ipcRenderer.on("py:log", h); return () => ipcRenderer.removeListener("py:log", h); },
   onProgress: fn => { const h = (e, v) => fn(v); ipcRenderer.on("py:progress", h); return () => ipcRenderer.removeListener("py:progress", h); }
 });
+// Eigene Einstellungen der App aus den App-Einstellungen im HUB (ab 2.5.1)
+contextBridge.exposeInMainWorld("hubApp", {
+  options: () => ipcRenderer.sendSync("app:options"),
+  onOptions: fn => ipcRenderer.on("app:options", (e, o) => fn(o)),
+  openSettings: () => ipcRenderer.send("app:openSettings")
+});
 // App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
 // Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.
 contextBridge.exposeInMainWorld("hubNav", {

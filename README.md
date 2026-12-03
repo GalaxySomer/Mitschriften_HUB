@@ -143,10 +143,25 @@ Ordner beschränkt; Pfade kommen als Liste von Namen, `..` und Trennzeichen werd
 |---|---|
 | `status()` | `{ python, env, root }`: gefundenes Python (`source` „system“ oder „hub“) und die Umgebung `.venv` im Ordner der App |
 | `setup()` | Umgebung anlegen; ohne Python auf dem PC lädt der HUB einmalig python-build-standalone 3.12 nach `%LOCALAPPDATA%\HUB\python`. Fortschritt über `onLog`, `onProgress` |
-| `pip("install" \| "uninstall", [namen], { upgrade })` | pip in der Umgebung, nur Paketnamen (mit Versionsangabe), Ausgabe über `onLog` |
+| `pip("install" \| "uninstall", [namen], { upgrade, force })` | pip in der Umgebung, nur Paketnamen (mit Versionsangabe), Ausgabe über `onLog` |
+| `pip("freeze")`, `pip("outdated")`, `pip("requirements", ["requirements.txt"])` | ab 2.5.1: `{ text }` von pip freeze, `{ list: [{ name, version, latest }] }` veraltete Pakete, Installation aus einer Datei im Ordner |
 | `packages()` | installierte Pakete (Name, Version, Beschreibung, reines Python ja/nein) |
 | `pureFiles()` | Dateien der reinen Python-Pakete, damit Skriva sie in Pyodide nutzen kann |
 | `run({ file \| script, args, cwd, files, extra })` | Skript starten (`python -u`). `file`: Pfad im Ordner; `script: { name, src }`: Quelltext in einem temporären Ordner, `extra` legt weitere Dateien daneben, `$TMP/` in `args` zeigt dorthin. `files`: eigener Arbeitsordner mit diesen Dateien, nach dem Lauf kommen alle Textdateien mit `exit` zurück |
 | `input(id, text)`, `stop(id)`, `onEvent(fn)` | Eingabe an stdin, anhalten (mit allen Unterprozessen), Ereignisse `out`, `err`, `exit` |
 
 Läufe enden, wenn das App-Fenster schließt oder der HUB beendet wird.
+
+## Eigene Einstellungen einer App (ab 2.5.1)
+
+Eine App beschreibt Einstellungen in `features.json` unter `settings` (landet im Manifest):
+`[{ id, title, desc, default, choices: [{ id, name, desc, preview: { bg, bar, side, text, accent, round, big } }] }]`.
+Der HUB zeigt sie unter **App → Einstellungen** als Auswahlkarten mit kleinem Vorschaubild, speichert die Wahl in `hub.json` (`apps.<id>.options`) und gibt sie an die App weiter:
+
+| Aufruf (`window.hubApp`) | Zweck |
+|---|---|
+| `options()` | aktuelle Wahl, z. B. `{ modus: "profi", design: "dunkel" }` (unbekannte Werte fallen auf `default` zurück) |
+| `onOptions(fn)` | wird aufgerufen, sobald im HUB etwas umgestellt wird, während die App läuft |
+| `openSettings()` | öffnet im HUB die Einstellungen dieser App |
+
+Codia nutzt das für Einsteiger-/Programmierer-Version und hell/dunkel.

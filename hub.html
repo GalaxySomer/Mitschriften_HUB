@@ -225,7 +225,7 @@
   <button class="nav" data-view="about"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>Über den HUB</button>
   <div class="side-sec">Installiert</div>
   <div id="sideApps"></div>
-  <div class="side-foot"><span id="hubVer">HUB</span><button id="btnCheckAll" title="Alle Apps auf Updates prüfen">⟳ Prüfen</button></div>
+  <div class="side-foot"><span id="hubVer">HUB</span><span id="checkState"></span></div>
 </aside>
 <main>
   <!-- Alle Apps -->
@@ -307,6 +307,7 @@ let SELF = null, selfChecking = false;   // HUB-Update (GitHub-Release)
 const R = {}, checking = {}, sel = {}, S = {};   // S: App-Einstellungen    // GitHub-Stand, Prüfung läuft, Feature-Auswahl je App
 let view = "apps", cur = null, tab = "features";
 let RUN = new Set(), PREFS = {};          // laufende Apps, Einstellungen des HUB
+let lastCheck = 0, checkRun = null;      // automatische Update-Prüfung
 const running = a => RUN.has(a.id);
 
 /* ---------- Daten ---------- */
@@ -369,8 +370,10 @@ function rowHtml(a) {
   return '<div class="row" data-id="' + a.id + '"><img src="' + icon(a) + '" alt=""><div class="info"><div class="nm">' + esc(a.name) + " " + stateChip(a) + '</div><div class="sub">' + sub + "</div></div>" +
     '<div class="acts">' + main + '<button class="btn ghost icon" data-act="more" data-id="' + a.id + '" title="Weitere Aktionen">⋯</button></div></div>';
 }
+const hhmm = t => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
 function render() {
   $("hubVer").textContent = "HUB " + HUBV;
+  $("checkState").innerHTML = Object.values(checking).some(Boolean) || selfChecking ? '<span class="spin"></span> prüft …' : lastCheck ? "✓ geprüft " + hhmm(lastCheck) : "";
   const ups = APPS.filter(hasUpdate), nUp = ups.length + (selfUp() ? 1 : 0);
   $("updBadge").hidden = !nUp; $("updBadge").textContent = nUp;
   document.querySelectorAll(".nav").forEach(b => b.classList.toggle("on", b.dataset.view === view));
@@ -425,12 +428,12 @@ function renderUpdates() {
       '<div class="sub">' + (u.changed.length ? "Geändert: " + esc(u.changed.map(f => f.name).join(", ")) : "Kleinere Änderungen") + (u.newFeatures.length ? " · Neu: " + esc(u.newFeatures.map(f => f.name).join(", ")) : "") +
       (nd.hub ? '<br><span style="color:var(--err)">Braucht HUB ' + esc(nd.hub) + ". Bitte zuerst den HUB aktualisieren.</span>" : nd.apps.length ? "<br>Bringt mit: " + esc(appNeedTxt(nd.apps)) : "") + "</div></div>" +
       '<div class="acts">' + (nd.hub ? '<button class="btn primary" data-act="selfupdate">HUB aktualisieren</button>' : '<button class="btn primary" data-act="update" data-id="' + a.id + '">Aktualisieren</button>') + "</div></div>";
-  }).join("") : '<div class="empty"><div class="big">✓</div><b>Alles ist aktuell.</b><div>' + (Object.values(checking).some(Boolean) || selfChecking ? '<span class="spin"></span> Wird geprüft …' : '<button class="link" data-act="checkall">Jetzt prüfen</button>') + "</div></div>";
+  }).join("") : '<div class="empty"><div class="big">✓</div><b>Alles ist aktuell.</b><div>' + (Object.values(checking).some(Boolean) || selfChecking ? '<span class="spin"></span> Wird geprüft …' : 'Der HUB sucht regelmäßig von selbst nach Updates.' + (lastCheck ? " Zuletzt: " + hhmm(lastCheck) + " Uhr" : "")) + "</div></div>";
 }
 function renderAbout() {
   const sv = selfChecking ? '<span class="spin"></span> wird geprüft …' : !SELF ? "" : !SELF.ok ? '<span style="color:var(--warn)">Prüfen ging nicht: ' + esc(SELF.error) + "</span>" :
     selfUp() ? '<span class="chip upd">' + esc(SELF.latest) + ' verfügbar</span> <button class="link" data-act="selfupdate">Jetzt aktualisieren</button>' : '<span class="chip inst">Aktuell</span>';
-  $("aboutKv").innerHTML = [["HUB-Version", esc(HUBV) + " " + sv + (selfChecking ? "" : ' · <button class="link" data-act="selfcheck">Nach HUB-Updates suchen</button>')], ["Apps", esc(APPS.map(a => a.name).join(", "))],
+  $("aboutKv").innerHTML = [["HUB-Version", esc(HUBV) + " " + sv + (lastCheck ? ' <span style="color:var(--muted)">· zuletzt geprüft ' + hhmm(lastCheck) + " Uhr</span>" : "")], ["Apps", esc(APPS.map(a => a.name).join(", "))],
     ["Quelle", APPS.map(a => '<button class="link" data-act="repo" data-id="' + a.id + '">github.com/' + esc(a.repo) + "</button>").join("<br>")],
     ["Deine Daten", "Mitschriften, Ordner und Einstellungen bleiben bei Updates und beim Entfernen von Features immer erhalten."]].map(([k, v]) => "<div>" + k + "</div><div>" + v + "</div>").join("");
 }
@@ -495,7 +498,7 @@ function renderApp() {
 function go(v, id) { view = v; if (id) cur = id; if (v === "app") tab = "features"; pwMode = null; delete $("dsgMsg").dataset.keep; $("pwMsg").textContent = ""; closeMenu(); render(); document.querySelector("main").scrollTop = 0; }
 function openMenu(btn, id) {
   const a = A(id), i = a.installed, m = $("menu");
-  const items = [["detail", "Details & Features"], ...(running(a) ? [["focus", "Fenster anzeigen"], ["quit", a.name + " beenden"]] : []), ...(i ? [["settings", "App-Einstellungen"], ["check", "Nach Updates suchen"], ["dir", "Installationsordner öffnen"], ["repair", "Reparieren"]] : []), ["repo", "Auf GitHub ansehen"], ...(i ? [["-"], ["uninstall", "Deinstallieren", "danger"]] : [])];
+  const items = [["detail", "Details & Features"], ...(running(a) ? [["focus", "Fenster anzeigen"], ["quit", a.name + " beenden"]] : []), ...(i ? [["settings", "App-Einstellungen"], ["dir", "Installationsordner öffnen"], ["repair", "Reparieren"]] : []), ["repo", "Auf GitHub ansehen"], ...(i ? [["-"], ["uninstall", "Deinstallieren", "danger"]] : [])];
   m.innerHTML = items.map(([k, t, c]) => k === "-" ? "<hr>" : '<button class="' + (c || "") + '" data-act="' + k + '" data-id="' + id + '">' + esc(t) + "</button>").join("");
   m.hidden = false;
   const r = btn.getBoundingClientRect();
@@ -542,7 +545,6 @@ document.addEventListener("click", e => {
   const t = e.target.closest(".tab"); if (t) { tab = t.dataset.tab; render(); }
 });
 $("btnBack").onclick = () => go("apps");
-$("btnCheckAll").onclick = () => checkAll();
 $("btnUpdAll").onclick = async () => { for (const a of APPS.filter(hasUpdate)) await run(a.id, "update", null, a.name + " wird aktualisiert"); };
 
 // Feature-Auswahl
@@ -698,7 +700,15 @@ async function loadCatalog() {
   APPS.forEach(a => { if (!sel[a.id]) sel[a.id] = a.installed ? new Set(a.installed.features) : new Set(); if (!S[a.id]) hub.settings(a.id).then(v => { S[a.id] = v; }); });
   render();
 }
-const checkAll = async () => { await loadCatalog(); await Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]); };
+// Updates prüft der HUB von selbst: beim Start, alle 30 Minuten und wenn man ihn nach längerer Zeit wieder öffnet
+const checkAll = () => checkRun || (checkRun = (async () => {
+  try { await loadCatalog(); await Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]); lastCheck = Date.now(); }
+  finally { checkRun = null; render(); }
+})());
+setInterval(() => checkAll(), 30 * 60 * 1000);
+const checkIfStale = () => { if (Date.now() - lastCheck > 10 * 60 * 1000) checkAll(); };
+window.addEventListener("focus", checkIfStale);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkIfStale(); });
 
 /* ---------- laufende Apps und Hintergrundbetrieb ---------- */
 hub.onRunning(list => { RUN = new Set(list); render(); });

@@ -20,15 +20,47 @@ Der HUB findet Updates der Apps und von sich selbst. Je App gibt es **Einstellun
 main.js             Hauptprozess: Fenster, Installation, Start der Apps, Selbst-Update, App-Einstellungen
 hub.html            Oberfläche des HUB (Alle Apps, Updates, Über den HUB, App-Seiten)
 splash.html         Startbildschirm vor dem Start einer App
-apps.json           Apps, die der HUB kennt (Name, Repository, Zweig, Farben, host = Adresse app://<host>/); neue Apps hier eintragen
+apps.json           App-Katalog (Name, Repository, Zweig, Farben, host = Adresse app://<host>/). Der HUB lädt ihn beim Start von GitHub (main)
 assets/<id>.svg/png Symbol je App, assets/hub.svg Symbol des HUB
 lib/installer.js    lädt die Dateien einer App aus GitHub, prüft Prüfsummen, installiert/entfernt Features
 lib/assemble.js     setzt die Startseite einer App aus den installierten Features zusammen
+lib/catalog.js      App-Katalog von GitHub laden und prüfen
+lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
 preload.js          Brücke für die laufenden Apps (Dialoge, PDF, avrdude, Design, hubLink für die Verbindung zwischen den Apps)
 ```
 
-Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest).
+Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest aus `app/features.json`).
+
+## Was ohne neue HUB-Version geht
+
+- **Neue Features und Updates einer App:** Der HUB liest Featureliste und Dateien bei jeder Prüfung aus `app/manifest.json` im App-Repository. Dafür braucht es nie eine neue HUB-Version.
+- **Neue Apps:** In `apps.json` hier auf `main` eintragen. Ab HUB 2.4.0 lädt der HUB den Katalog beim Start und bei **Prüfen** von GitHub, die neue App erscheint dann sofort. Ihr Symbol kommt aus dem App-Repository:
+
+  ```json
+  { "id": "neueapp", "name": "Neue App", "repo": "GalaxySomer/NeueApp", "branch": "main", "tagline": "…", "category": "…",
+    "color": "#14a89e", "color2": "#3a6cf4", "icon": { "svg": "app/icon.svg", "png": "app/icon.png" }, "minHub": "2.4.0" }
+  ```
+
+  `minHub` ist für Apps, die etwas brauchen, was erst ein neuerer HUB kann. Ältere HUBs zeigen dann „braucht HUB …“ und **HUB aktualisieren**.
+
+Eine neue HUB-Version braucht es nur noch, wenn der HUB selbst etwas Neues können muss, zum Beispiel eine neue Schnittstelle für die Apps.
+
+## Abhängigkeiten zwischen Updates
+
+In `app/features.json` einer App (und damit im Manifest) lässt sich festlegen, was eine Version oder ein Feature voraussetzt:
+
+```json
+{ "app": "Diaplot", "requires": { "hub": "2.3.0", "apps": { "skriva": "2.3.0" } },
+  "features": [ { "id": "vorlagen", "requires": { "hub": "2.5.0" }, … } ] }
+```
+
+- `requires` oben gilt für die ganze App-Version, `requires` an einem Feature nur, wenn es installiert wird.
+- **HUB zu alt:** Der HUB installiert die Version nicht und bietet **HUB aktualisieren** an. Features, die einen neueren HUB brauchen, lassen sich nicht ankreuzen. Die installierte Version läuft weiter.
+- **Andere App fehlt oder ist zu alt:** Der HUB fragt nach und installiert oder aktualisiert die andere App zuerst (auch mehrstufig), dann die gewünschte. Gibt es die verlangte Version auf GitHub noch nicht, bricht er mit einer Meldung ab. Läuft eine der Apps, bittet er, sie zu schließen.
+- **Deinstallieren:** Brauchen andere installierte Apps die App, steht das in der Rückfrage.
+
+HUBs vor 2.4.0 kennen `requires` noch nicht und ignorieren es.
 
 ## Bauen (Windows-exe)
 
@@ -43,10 +75,10 @@ npx electron-builder --win portable --x64 --prepackaged dist/win-unpacked
 
 ## Neue HUB-Version veröffentlichen
 
-1. In `package.json` die `version` erhöhen (z. B. 2.4.0), ebenso in `build-seticon.cjs`.
+1. In `package.json` die `version` erhöhen (z. B. 2.5.0), ebenso in `build-seticon.cjs`.
 2. HUB.exe bauen (siehe oben).
-3. Ein Release mit dem Tag `hub-v2.4.0` anlegen und `HUB.exe` als Datei anhängen.
-4. Im Skriva-Repository in `tools/hub.json` die neue Version eintragen. Dann zeigen auch ältere HUBs ohne Selbst-Update einen Hinweis.
+3. Ein Release mit dem Tag `hub-v2.5.0` anlegen und `HUB.exe` als Datei anhängen.
+4. In den App-Repositorys (Skriva, Diaplot) in `tools/hub.json` die neue Version eintragen. Dann zeigen auch ältere HUBs ohne Selbst-Update einen Hinweis.
 
 Installierte HUBs ab 2.2.0 finden das Release beim nächsten Start und bieten **HUB aktualisieren** an.
 

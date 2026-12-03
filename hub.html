@@ -305,7 +305,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const mb = n => n >= 1048576 ? (n / 1048576).toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 const deDate = iso => { try { return new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" }); } catch (e) { return ""; } };
-const icon = a => "assets/" + a.id + ".svg";
+const icon = a => a.iconUrl || "assets/" + a.id + ".svg";
+const cmpVer = (a, b) => { const x = String(a || "0").split(".").map(Number), y = String(b || "0").split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 let HUBV = "", APPS = [];                 // Apps mit lokalem Stand
 let SELF = null, selfChecking = false;   // HUB-Update (GitHub-Release)
@@ -329,24 +330,45 @@ function closeDeps(a, set) {
   let grew = true;
   while (grew) { grew = false; for (const id of [...set]) for (const d of (by(id) || {}).deps || []) if (!set.has(d)) { set.add(d); grew = true; } }
   cat.filter(f => f.required).forEach(f => set.add(f.id));
+  // Features, die einen neueren HUB brauchen, nicht vorauswählen (und alles, was auf ihnen aufbaut)
+  const have = instSet(a), off = new Set(cat.filter(f => f.requires && f.requires.hub && cmpVer(HUBV, f.requires.hub) < 0 && !have.has(f.id) && !f.required).map(f => f.id));
+  grew = off.size > 0;
+  while (grew) { grew = false; for (const f of cat) if (!off.has(f.id) && !f.required && (f.deps || []).some(d => off.has(d))) { off.add(f.id); grew = true; } }
+  off.forEach(id => set.delete(id));
   return set;
 }
 const hasUpdate = a => !!(a.installed && R[a.id] && R[a.id].ok && R[a.id].update && R[a.id].update.available);
 const latest = a => R[a.id] && R[a.id].ok ? R[a.id].manifest.version : null;
+// Abhängigkeiten (manifest.requires und features[].requires): was fehlt für diese Features der neuesten Version?
+function needsOf(a, feats, manifest) {
+  const m = manifest || (R[a.id] && R[a.id].ok ? R[a.id].manifest : null), out = { hub: null, apps: {} };
+  if (!m) return { hub: null, apps: [] };
+  const add = r => { if (!r) return; if (r.hub && cmpVer(r.hub, out.hub) > 0) out.hub = r.hub; for (const [id, v] of Object.entries(r.apps || {})) if (id !== a.id && cmpVer(v, out.apps[id]) > 0) out.apps[id] = v; };
+  add(m.requires); const want = new Set(feats); (m.features || []).forEach(f => { if (want.has(f.id)) add(f.requires); });
+  const have = id => { const x = A(id); return x && x.installed ? x.installed.version : null; };
+  return { hub: out.hub && cmpVer(HUBV, out.hub) < 0 ? out.hub : null,
+    apps: Object.entries(out.apps).map(([id, need]) => ({ id, need, have: have(id), name: A(id) ? A(id).name : id })).filter(x => !x.have || cmpVer(x.have, x.need) < 0) };
+}
+const updFeats = a => a.installed ? [...a.installed.features, ...((R[a.id] && R[a.id].ok ? R[a.id].manifest.features : []).filter(f => f.required).map(f => f.id))] : [];
+const updNeeds = a => hasUpdate(a) ? needsOf(a, updFeats(a)) : { hub: null, apps: [] };
+const tooOld = a => a.minHub && cmpVer(HUBV, a.minHub) < 0 ? a.minHub : null;   // App verlangt einen neueren HUB
+const appNeedTxt = l => l.map(x => x.name + " " + x.need + (x.have ? " (du hast " + x.have + ")" : "")).join(", ");
 
 /* ---------- Darstellung ---------- */
 function stateChip(a) {
   if (running(a)) return '<span class="chip run">Läuft</span>';
+  if (!a.installed && tooOld(a)) return '<span class="chip err">braucht HUB ' + esc(tooOld(a)) + "</span>";
   if (!a.installed) return checking[a.id] ? '<span class="chip gray"><span class="spin"></span> prüft …</span>' : latest(a) ? '<span class="chip gray">Version ' + esc(latest(a)) + "</span>" : "";
   if (!a.installed.check.ok) return '<span class="chip err">Reparatur nötig</span>';
-  if (hasUpdate(a)) return '<span class="chip upd">Update ' + esc(R[a.id].update.version) + "</span>";
+  if (hasUpdate(a)) return '<span class="chip upd">Update ' + esc(R[a.id].update.version) + "</span>" + (updNeeds(a).hub ? ' <span class="chip err" title="Dieses Update braucht einen neueren HUB">braucht HUB ' + esc(updNeeds(a).hub) + "</span>" : "");
   if (checking[a.id]) return '<span class="chip gray"><span class="spin"></span> prüft …</span>';
   return '<span class="chip inst">Aktuell</span>' + (S[a.id] && S[a.id].password ? ' <span class="chip gray" title="Passwortgeschützt">🔒</span>' : "");
 }
 function rowHtml(a) {
   const i = a.installed;
   const sub = i ? "Version " + esc(i.version) + " · " + i.features.length + " Features · " + esc(a.category || "") : esc(a.tagline);
-  const main = !i ? '<button class="btn primary" data-act="install" data-id="' + a.id + '">Installieren</button>'
+  const main = !i && tooOld(a) ? '<button class="btn primary" data-act="selfupdate">HUB aktualisieren</button>'
+    : !i ? '<button class="btn primary" data-act="install" data-id="' + a.id + '">Installieren</button>'
     : !i.check.ok ? '<button class="btn primary" data-act="repair" data-id="' + a.id + '">Reparieren</button>'
     : running(a) ? '<button class="btn" data-act="quit" data-id="' + a.id + '" title="' + esc(a.name) + ' schließen">Beenden</button><button class="btn primary" data-act="focus" data-id="' + a.id + '">Anzeigen</button>'
     : (hasUpdate(a) ? '<button class="btn" data-act="update" data-id="' + a.id + '">Aktualisieren</button>' : "") + '<button class="btn primary" data-act="open" data-id="' + a.id + '">Öffnen</button>';
@@ -394,10 +416,11 @@ function renderUpdates() {
   $("btnUpdAll").hidden = ups.length < 2;
   $("updSub").textContent = n ? n + (n === 1 ? " Update verfügbar." : " Updates verfügbar.") : "Neue Versionen des HUB und deiner installierten Apps.";
   $("listUpd").innerHTML = n ? (selfUp() ? selfRow() : "") + ups.map(a => {
-    const u = R[a.id].update;
+    const u = R[a.id].update, nd = updNeeds(a);
     return '<div class="row"><img src="' + icon(a) + '" alt=""><div class="info"><div class="nm">' + esc(a.name) + ' <span class="chip upd">' + esc(a.installed.version) + " → " + esc(u.version) + "</span></div>" +
-      '<div class="sub">' + (u.changed.length ? "Geändert: " + esc(u.changed.map(f => f.name).join(", ")) : "Kleinere Änderungen") + (u.newFeatures.length ? " · Neu: " + esc(u.newFeatures.map(f => f.name).join(", ")) : "") + "</div></div>" +
-      '<div class="acts"><button class="btn primary" data-act="update" data-id="' + a.id + '">Aktualisieren</button></div></div>';
+      '<div class="sub">' + (u.changed.length ? "Geändert: " + esc(u.changed.map(f => f.name).join(", ")) : "Kleinere Änderungen") + (u.newFeatures.length ? " · Neu: " + esc(u.newFeatures.map(f => f.name).join(", ")) : "") +
+      (nd.hub ? '<br><span style="color:var(--err)">Braucht HUB ' + esc(nd.hub) + ". Bitte zuerst den HUB aktualisieren.</span>" : nd.apps.length ? "<br>Bringt mit: " + esc(appNeedTxt(nd.apps)) : "") + "</div></div>" +
+      '<div class="acts">' + (nd.hub ? '<button class="btn primary" data-act="selfupdate">HUB aktualisieren</button>' : '<button class="btn primary" data-act="update" data-id="' + a.id + '">Aktualisieren</button>') + "</div></div>";
   }).join("") : '<div class="empty"><div class="big">✓</div><b>Alles ist aktuell.</b><div>' + (Object.values(checking).some(Boolean) || selfChecking ? '<span class="spin"></span> Wird geprüft …' : '<button class="link" data-act="checkall">Jetzt prüfen</button>') + "</div></div>";
 }
 function renderAbout() {
@@ -420,6 +443,10 @@ function renderApp() {
   const b = [];
   if (i && !i.check.ok) b.push('<div class="banner err"><span class="txt"><b>Die Installation ist unvollständig</b> (' + i.check.broken.length + " Dateien fehlen oder sind beschädigt).</span></div>");
   if (hasUpdate(a)) { const u = R[a.id].update; b.push('<div class="banner update"><span class="txt"><b>Update auf Version ' + esc(u.version) + " verfügbar.</b> " + (u.changed.length ? "Geändert: " + esc(u.changed.map(f => f.name).join(", ")) + "." : "") + '</span><button class="btn primary" data-act="update" data-id="' + a.id + '">Jetzt aktualisieren</button></div>'); }
+  { const nd = i ? updNeeds(a) : needsOf(a, [...s]);
+    if (!i && tooOld(a)) b.push('<div class="banner err"><span class="txt"><b>' + esc(a.name) + " braucht HUB " + esc(tooOld(a)) + ".</b> Du hast " + esc(HUBV) + '.</span><button class="btn primary" data-act="selfupdate">HUB aktualisieren</button></div>');
+    else if (nd.hub) b.push('<div class="banner err"><span class="txt"><b>' + (i ? "Das Update" : esc(a.name)) + " braucht HUB " + esc(nd.hub) + ".</b> Du hast " + esc(HUBV) + '. Erst den HUB aktualisieren, dann geht es weiter.</span><button class="btn primary" data-act="selfupdate">HUB aktualisieren</button></div>');
+    if (nd.apps.length) b.push('<div class="banner update"><span class="txt"><b>Braucht außerdem: ' + esc(appNeedTxt(nd.apps)) + ".</b> Wird beim " + (i ? "Aktualisieren" : "Installieren") + " zuerst mit eingerichtet.</span></div>"); }
   if (!i && R[a.id] && !R[a.id].ok) b.push('<div class="banner err"><span class="txt"><b>GitHub ist nicht erreichbar.</b> ' + esc(R[a.id].error) + '</span><button class="btn" data-act="check" data-id="' + a.id + '">Nochmal versuchen</button></div>');
   $("dBanners").innerHTML = b.join("");
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.tab === tab));
@@ -435,14 +462,17 @@ function renderApp() {
     if (want) size += f.size || 0;
     const chip = !i ? "" : want && !has ? '<span class="chip add">wird installiert</span>' : !want && has ? '<span class="chip rem">wird entfernt</span>' :
       has && upd.has(f.id) ? '<span class="chip upd">Update</span>' : has ? '<span class="chip inst">installiert</span>' : f.fresh ? '<span class="chip new">neu</span>' : "";
-    const deps = (f.deps || []).length ? " Braucht: " + f.deps.map(d => by(d).name).join(", ") + "." : "";
-    return '<label class="feat' + (want ? " on" : "") + (f.required ? " req" : "") + '" data-f="' + esc(f.id) + '"><input type="checkbox"' + (want ? " checked" : "") + (f.required ? " disabled" : "") + ">" +
+    const fr = f.requires ? needsOf(a, [f.id], { features: [f] }) : { hub: null, apps: [] };
+    const deps = ((f.deps || []).length ? " Braucht: " + f.deps.map(d => by(d).name).join(", ") + "." : "") +
+      (fr.hub ? " Braucht HUB " + fr.hub + "." : "") + (fr.apps.length ? " Braucht die App " + appNeedTxt(fr.apps) + " (wird mit eingerichtet)." : "");
+    const blocked = !!fr.hub && !has;
+    return '<label class="feat' + (want ? " on" : "") + (f.required ? " req" : "") + '" data-f="' + esc(f.id) + '"><input type="checkbox"' + (want ? " checked" : "") + (f.required || blocked ? " disabled" : "") + ">" +
       '<span class="nm"><span class="ic">' + esc(f.icon || "•") + "</span>" + esc(f.name) + (f.required ? ' <span class="chip gray">immer dabei</span>' : "") + " " + chip + "</span>" +
       '<span class="sz">' + mb(f.size || 0) + '</span><span class="ds">' + esc(f.desc || "") + esc(deps) + "</span></label>";
   }).join("") : '<div class="empty">' + (checking[a.id] ? '<span class="spin"></span> Featureliste wird von GitHub geladen …' : "Keine Featureliste verfügbar.") + "</div>";
   const add = [...s].filter(x => !on.has(x)), rem = [...on].filter(x => !s.has(x));
   $("fInfo").textContent = cat.length ? s.size + " von " + cat.length + " ausgewählt · " + mb(size) : "";
-  if (!i) { $("btnApply").textContent = "Installieren"; $("btnApply").disabled = !(R[a.id] && R[a.id].ok) || !s.size; $("btnReset").hidden = true; $("applyTxt").textContent = "Wird installiert nach " + a.dir; }
+  if (!i) { $("btnApply").textContent = "Installieren"; $("btnApply").disabled = !(R[a.id] && R[a.id].ok) || !s.size || !!tooOld(a) || !!needsOf(a, [...s]).hub; $("btnReset").hidden = true; $("applyTxt").textContent = "Wird installiert nach " + a.dir; }
   else {
     $("btnApply").textContent = "Änderungen übernehmen"; $("btnApply").disabled = !add.length && !rem.length; $("btnReset").hidden = !add.length && !rem.length;
     $("applyTxt").textContent = !add.length && !rem.length ? "Haken setzen oder entfernen, um Features zu installieren oder zu entfernen." :
@@ -526,7 +556,7 @@ $("feats").addEventListener("change", e => {
   }
   render();
 });
-$("selAll").onclick = () => { const a = A(cur); catalog(a).forEach(f => sel[cur].add(f.id)); render(); };
+$("selAll").onclick = () => { const a = A(cur); catalog(a).forEach(f => sel[cur].add(f.id)); closeDeps(a, sel[cur]); render(); };
 $("selNone").onclick = () => { sel[cur] = closeDeps(A(cur), new Set()); render(); };
 $("btnReset").onclick = () => { const a = A(cur); sel[cur] = closeDeps(a, new Set(instSet(a))); render(); };
 $("btnApply").onclick = () => { const a = A(cur); return run(cur, a.installed ? "features" : "install", [...sel[cur]], a.installed ? "Features werden geändert" : a.name + " wird installiert"); };
@@ -598,23 +628,38 @@ $("lockBox").addEventListener("submit", async e => {
 /* ---------- Installation mit Fortschritt ---------- */
 hub.onProgress(p => {
   if (p.phase === "download") { $("ovBar").style.width = (p.total ? Math.round(p.done / p.total * 100) : 100) + "%"; $("ovFile").textContent = p.file || (p.files ? p.files + " Dateien · " + mb(p.total) : "Alles schon vorhanden"); }
+  if (p.phase === "dep") { const x = A(p.id); if (x) $("ovIcon").src = icon(x); $("ovTitle").textContent = p.name + (p.install ? " wird installiert …" : " wird aktualisiert …"); $("ovBar").style.width = "0"; $("ovFile").textContent = ""; }
   if (p.phase === "finish") { $("ovBar").style.width = "100%"; $("ovFile").textContent = "Wird eingerichtet …"; }
 });
 async function run(id, mode, features, title) {
   const a = A(id);
   $("ovIcon").src = icon(a); $("ovTitle").textContent = title + " …"; $("ovSub").textContent = "Aus github.com/" + a.repo; $("ovBar").style.width = "0"; $("ovFile").textContent = "";
   $("overlay").hidden = false;
-  let r = await hub.apply(id, mode, features);
-  if (r.running) {
-    $("overlay").hidden = true;
-    if (!confirm(a.name + " ist gerade geöffnet und muss dafür geschlossen werden.\n\nJetzt schließen und fortfahren?")) return false;
-    await hub.quitApp(id);
-    $("overlay").hidden = false;
-    r = await hub.apply(id, mode, features);
+  let withApps = false, r;
+  for (let round = 0; round < 6; round++) {
+    r = await hub.apply(id, mode, features, withApps);
+    // eine App muss dafür geschlossen werden (die App selbst oder eine, die mit aktualisiert wird)
+    if (r.running) {
+      const x = A(r.runId || id);
+      $("overlay").hidden = true;
+      if (!confirm(x.name + " ist gerade geöffnet und muss dafür geschlossen werden.\n\nJetzt schließen und fortfahren?")) return false;
+      await hub.quitApp(x.id); $("overlay").hidden = false; continue;
+    }
+    // andere Apps werden in einer Mindestversion gebraucht: nachfragen, dann mit einrichten
+    if (r.needs && !withApps) {
+      $("overlay").hidden = true;
+      if (!confirm(a.name + " braucht dafür zuerst:\n\n" + r.needs.map(x => "• " + x.name + " " + x.need + (x.have ? " (installiert: " + x.have + ", wird aktualisiert)" : " (wird installiert)")).join("\n") + "\n\nFortfahren?")) return false;
+      withApps = true; $("overlay").hidden = false; continue;
+    }
+    break;
   }
   $("overlay").hidden = true;
+  // alle Apps neu einlesen (Abhängigkeiten können mit installiert worden sein)
+  if (r.ok && withApps) { const all = await hub.apps(); all.apps.forEach(n => { const x = A(n.id); if (x) Object.assign(x, n); }); }
+  if (r.needHub) { if (!r.ok && confirm(r.error + "\n\nJetzt nach einem HUB-Update suchen?")) { go("updates"); await selfCheck(); if (selfUp()) selfInstall(); } render(); return false; }
   if (r.local) Object.assign(a, r.local);
   if (!r.ok) alert("Das hat nicht geklappt:\n\n" + r.error);
+  if (r.ok && withApps) await Promise.all(APPS.filter(x => x.id !== id && x.installed).map(x => check(x.id)));
   sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : [...(sel[id] || [])]));
   if (r.ok && mode !== "features") await check(id);
   render();
@@ -630,7 +675,8 @@ async function check(id) {
 }
 async function selfCheck() { selfChecking = true; render(); SELF = await hub.selfCheck(); selfChecking = false; render(); }
 async function selfInstall() {
-  if (!selfUp()) return;
+  if (!SELF) await selfCheck();
+  if (!selfUp()) { alert(SELF && !SELF.ok ? "Nach HUB-Updates suchen ging nicht:\n\n" + SELF.error : "Auf GitHub gibt es noch keine neuere HUB-Version als " + HUBV + "."); return; }
   if (!SELF.canInstall) { hub.openUrl(SELF.page); return; }
   $("ovIcon").src = "assets/hub.svg"; $("ovTitle").textContent = "HUB " + SELF.latest + " wird geladen …"; $("ovSub").textContent = "Aus github.com/" + APPS[0].repo + " (Releases)"; $("ovBar").style.width = "0"; $("ovFile").textContent = "";
   $("overlay").hidden = false;
@@ -639,7 +685,16 @@ async function selfInstall() {
   $("overlay").hidden = true;
   alert("Das HUB-Update hat nicht geklappt:\n\n" + r.error);
 }
-const checkAll = () => Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]);
+// App-Katalog neu laden: neue Apps erscheinen ohne neue HUB-Version
+async function loadCatalog() {
+  const c = await hub.catalog();
+  if (!c || !c.ok || !c.changed) return;
+  const r = await hub.apps();
+  APPS = r.apps.map(n => Object.assign(A(n.id) || {}, n));
+  APPS.forEach(a => { if (!sel[a.id]) sel[a.id] = a.installed ? new Set(a.installed.features) : new Set(); if (!S[a.id]) hub.settings(a.id).then(v => { S[a.id] = v; }); });
+  render();
+}
+const checkAll = async () => { await loadCatalog(); await Promise.all([selfCheck(), ...APPS.map(a => check(a.id))]); };
 
 /* ---------- laufende Apps und Hintergrundbetrieb ---------- */
 hub.onRunning(list => { RUN = new Set(list); render(); });

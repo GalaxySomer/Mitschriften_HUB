@@ -249,6 +249,7 @@
       <label class="pref"><input type="checkbox" data-pref="background"><span><b>Im Hintergrund weiterlaufen</b><small>Beim Schließen verschwindet der HUB in den Infobereich (unten rechts neben der Uhr), wie bei Steam. Dort startest du Apps oder beendest den HUB.</small></span></label>
       <label class="pref"><input type="checkbox" data-pref="hideOnLaunch"><span><b>Beim Starten einer App ausblenden</b><small>Der HUB macht Platz, sobald eine App geöffnet ist, und erscheint wieder mit einem Klick auf sein Symbol.</small></span></label>
       <label class="pref" id="prefAuto"><input type="checkbox" data-pref="autostart"><span><b>Mit Windows starten</b><small>Der HUB startet unauffällig im Infobereich und sucht nach Updates.</small></span></label>
+      <label class="pref" id="prefLink"><input type="checkbox" data-pref="desktopLink"><span><b>Verknüpfung auf dem Desktop</b><small>Öffnet den HUB, auch wenn er schon im Hintergrund läuft. Bleibt nach Updates gültig.</small></span></label>
     </div>
   </section>
   <!-- App-Detail -->
@@ -727,6 +728,7 @@ hub.onRunning(list => { RUN = new Set(list); render(); });
 function renderPrefs() {
   document.querySelectorAll("[data-pref]").forEach(i => { i.checked = !!PREFS[i.dataset.pref]; });
   $("prefAuto").hidden = !PREFS.canAutostart;
+  $("prefLink").hidden = !PREFS.canLink;
 }
 hub.onPrefs(p => { PREFS = p; renderPrefs(); });
 $("prefsCard").addEventListener("change", async e => { const k = e.target.dataset.pref; if (!k) return; PREFS = await hub.setPrefs({ [k]: e.target.checked }); renderPrefs(); });

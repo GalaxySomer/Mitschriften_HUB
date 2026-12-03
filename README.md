@@ -116,3 +116,9 @@ auf `display: none`, solange er nicht die Klasse `on` hat.
 Beim Start, alle 5 Minuten (auch im Hintergrund) und sobald man den HUB oder eine App nach vorne holt (frühestens eine
 Minute nach der letzten Prüfung). Anfragen an die GitHub-API laufen mit ETag, unveränderte Antworten zählen nicht gegen
 das Limit. Neue Updates meldet der HUB einmal als Windows-Benachrichtigung und im Infobereich.
+
+## Verknüpfung auf dem Desktop
+
+Unter „Über den HUB“ oder im Infobereich lässt sich eine Verknüpfung `HUB.lnk` auf dem Desktop anlegen. Sie zeigt auf HUB.exe.
+Das Selbst-Update ersetzt HUB.exe an derselben Stelle, und bei jedem Start frischt der HUB die Verknüpfung auf (falls HUB.exe
+verschoben wurde). Läuft der HUB schon, holt ein Doppelklick den laufenden HUB nach vorne.

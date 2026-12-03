@@ -62,6 +62,13 @@
   .vhead .sp { flex: 1; }
   h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 26px 0 10px; font-weight: 600; }
 
+  .heroes { display: flex; flex-direction: column; gap: 16px; }
+  .hero .meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .hero .meta .chip { background: rgba(255,255,255,.14); color: rgba(255,255,255,.9); }
+  .hero .meta .chip.upd { background: rgba(255,196,77,.25); color: #ffe2a6; }
+  .hero .meta .chip.err { background: rgba(255,110,110,.25); color: #ffd0d0; }
+  .hero .row2 { display: flex; gap: 4px; align-items: center; }
+  .hero .btn.icon { color: rgba(255,255,255,.8); }
   .hero { position: relative; border-radius: 20px; overflow: hidden; color: #fff; padding: 28px 30px; display: flex; gap: 24px; align-items: center; min-height: 170px;
           background: radial-gradient(110% 120% at 0% 0%, #4a5bff 0%, rgba(74,91,255,0) 60%), radial-gradient(90% 100% at 100% 100%, #8b4dff 0%, rgba(139,77,255,0) 65%), #171a26; box-shadow: var(--shadow); }
   .hero::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(255,255,255,.035) 0 1px, transparent 1px 26px); pointer-events: none; }
@@ -104,10 +111,6 @@
   .pref input { width: 17px; height: 17px; accent-color: var(--accent); margin-top: 2px; }
   .pref b { display: block; }
   .pref small { color: var(--muted); }
-
-  .soon { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-  .ghost-card { border: 1.5px dashed var(--line-2); border-radius: var(--radius); padding: 16px; display: flex; gap: 12px; align-items: center; color: var(--muted); }
-  .ghost-card .ph { width: 40px; height: 40px; border-radius: 11px; background: linear-gradient(135deg, #e7e9f1, #f3f4f8); flex: none; }
 
   /* Menü „⋯“ */
   .menu { position: fixed; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 34px rgba(20,24,40,.18); padding: 6px; min-width: 230px; z-index: 50; }
@@ -230,16 +233,7 @@
     <div class="vhead"><div><h1>Alle Apps</h1><p>Installieren, aktualisieren und starten – direkt aus GitHub.</p></div></div>
     <div id="banners"></div>
     <div class="running-bar" id="runBar"></div>
-    <div id="hero"></div>
-    <h2 class="sec" id="secInst">Installiert</h2>
-    <div class="list" id="listInst"></div>
-    <h2 class="sec" id="secAvail">Verfügbar</h2>
-    <div class="list" id="listAvail"></div>
-    <h2 class="sec">Demnächst</h2>
-    <div class="soon">
-      <div class="ghost-card"><span class="ph"></span><div><b>Weitere Apps</b><div style="font-size:12px">erscheinen hier, sobald es sie gibt</div></div></div>
-      <div class="ghost-card"><span class="ph"></span><div><b>Automatisch dabei</b><div style="font-size:12px">neue Apps kommen mit HUB-Updates</div></div></div>
-    </div>
+    <div class="heroes" id="hero"></div>
   </section>
   <!-- Updates -->
   <section class="view" id="v-updates" hidden>
@@ -389,21 +383,31 @@ function render() {
   if (view === "about") renderAbout();
   if (view === "app") renderApp();
 }
+function heroHtml(f) {
+  const i = f.installed, bg = f.color && f.color2 ? ' style="background: radial-gradient(110% 120% at 0% 0%, ' + f.color + ' 0%, ' + f.color + '00 60%), radial-gradient(90% 100% at 100% 100%, ' + f.color2 + ' 0%, ' + f.color2 + '00 65%), #171a26"' : "";
+  const meta = i ? ['<span class="chip">Version ' + esc(i.version) + "</span>", '<span class="chip">' + i.features.length + " Features</span>",
+      !i.check.ok ? '<span class="chip err">Reparatur nötig</span>' : hasUpdate(f) ? '<span class="chip upd">Update ' + esc(R[f.id].update.version) + "</span>" : checking[f.id] ? '<span class="chip"><span class="spin"></span> prüft …</span>' : ""]
+    : [tooOld(f) ? '<span class="chip err">braucht HUB ' + esc(tooOld(f)) + "</span>" : latest(f) ? '<span class="chip">Version ' + esc(latest(f)) + "</span>" : checking[f.id] ? '<span class="chip"><span class="spin"></span> prüft …</span>' : ""];
+  const main = running(f) ? '<button class="btn primary big" data-act="focus" data-id="' + f.id + '">Anzeigen</button>'
+    : !i && tooOld(f) ? '<button class="btn primary big" data-act="selfupdate">HUB aktualisieren</button>'
+    : !i ? '<button class="btn primary big" data-act="install" data-id="' + f.id + '">Installieren</button>'
+    : !i.check.ok ? '<button class="btn primary big" data-act="repair" data-id="' + f.id + '">Reparieren</button>'
+    : '<button class="btn primary big" data-act="open" data-id="' + f.id + '">▶ Öffnen</button>';
+  const second = running(f) ? '<button class="btn ghost" data-act="quit" data-id="' + f.id + '">Beenden</button>'
+    : i && i.check.ok && hasUpdate(f) ? '<button class="btn ghost" data-act="update" data-id="' + f.id + '">Aktualisieren</button>'
+    : '<button class="btn ghost" data-act="detail" data-id="' + f.id + '">Details &amp; Features</button>';
+  return '<div class="hero" data-id="' + f.id + '"' + bg + '><img src="' + icon(f) + '" alt=""><div class="txt"><div class="kicker">' + (i ? "" : "Neu im HUB · ") + esc(f.category || "App") + "</div>" +
+    "<h3>" + esc(f.name) + (running(f) ? ' <span class="chip run">Läuft</span>' : "") + "</h3><p>" + esc(f.tagline) + '</p><div class="meta">' + meta.join("") + "</div></div>" +
+    '<div class="acts">' + main + '<div class="row2">' + second + '<button class="btn ghost icon" data-act="more" data-id="' + f.id + '" title="Weitere Aktionen">⋯</button></div></div></div>';
+}
 function renderApps() {
-  const inst = APPS.filter(a => a.installed), avail = APPS.filter(a => !a.installed);
-  // Hero: neue, noch nicht installierte App vorstellen, sonst die erste
-  const f = avail.find(a => R[a.id] && R[a.id].ok) || avail[0] || APPS[0];
   $("runBar").innerHTML = APPS.filter(running).map(a => '<span class="rb"><img src="' + icon(a) + '" alt=""><b>' + esc(a.name) + '</b><span class="chip run">Läuft</span><button class="btn ghost" data-act="focus" data-id="' + a.id + '">Anzeigen</button></span>').join("");
   const b = [];
   APPS.forEach(a => { const r = R[a.id]; if (r && !r.ok && !checking[a.id]) b.push('<div class="banner ' + (a.installed ? "warn" : "err") + '"><span class="txt"><b>' + esc(a.name) + ": GitHub ist nicht erreichbar.</b> " + esc(r.error) + (a.installed ? " Starten geht trotzdem." : "") + '</span><button class="btn" data-act="check" data-id="' + a.id + '">Nochmal versuchen</button></div>'); });
   if (selfUp()) b.unshift('<div class="banner update"><span class="txt"><b>HUB ' + esc(SELF.latest) + ' ist da.</b> Du hast ' + esc(SELF.current) + '. Das Update dauert nur einen Moment, danach startet der HUB neu.</span><button class="btn ghost" data-act="selfnotes">Was ist neu?</button><button class="btn primary" data-act="selfupdate">HUB aktualisieren</button></div>');
   $("banners").innerHTML = b.join("");
-  const heroBg = f && f.color && f.color2 ? ' style="background: radial-gradient(110% 120% at 0% 0%, ' + f.color + ' 0%, ' + f.color + '00 60%), radial-gradient(90% 100% at 100% 100%, ' + f.color2 + ' 0%, ' + f.color2 + '00 65%), #171a26"' : "";
-  $("hero").innerHTML = f ? '<div class="hero"' + heroBg + '><img src="' + icon(f) + '" alt=""><div class="txt"><div class="kicker">' + (f.installed ? "" : "Neu im HUB · ") + esc(f.category || "App") + "</div><h3>" + esc(f.name) + (running(f) ? ' <span class="chip run">Läuft</span>' : "") + "</h3><p>" + esc(f.tagline) + "</p></div>" +
-    '<div class="acts">' + (running(f) ? '<button class="btn primary big" data-act="focus" data-id="' + f.id + '">Anzeigen</button>' : f.installed ? '<button class="btn primary big" data-act="open" data-id="' + f.id + '">▶ Öffnen</button>' : '<button class="btn primary big" data-act="install" data-id="' + f.id + '">Installieren</button>') +
-    '<button class="btn ghost" data-act="detail" data-id="' + f.id + '">Details &amp; Features</button></div></div>' : "";
-  $("secInst").hidden = !inst.length; $("listInst").innerHTML = inst.map(rowHtml).join("");
-  $("secAvail").hidden = !avail.length; $("listAvail").innerHTML = avail.map(rowHtml).join("");
+  // Für jede App ein eigenes Widget in ihren Farben
+  $("hero").innerHTML = APPS.map(heroHtml).join("");
 }
 const selfUp = () => !!(SELF && SELF.ok && SELF.available);
 function selfRow() {

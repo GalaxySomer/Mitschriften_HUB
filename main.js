@@ -644,7 +644,66 @@ ipcMain.on("link:ready", e => {
   r.ready = true;
   (waiting.get(id) || []).splice(0).forEach(j => e.sender.send("link:edit", j));
   (opening.get(id) || []).splice(0).forEach(f => e.sender.send("open:file", f));
+  (busWait.get(id) || []).splice(0).forEach(m => e.sender.send("bus:msg", m));
 });
+/* ---------- Allgemeiner Kanal zwischen den Apps (ab 2.7.0) ----------
+   Apps schicken sich beliebige Nachrichten (Thema + Daten) und Anfragen mit Antwort, ohne dass der HUB das Thema kennen muss.
+   Neue Verbindungen zwischen den Apps brauchen so kein neues HUB-Release. Der HUB startet die Ziel-App bei Bedarf
+   (mit Passwortabfrage), stellt Nachrichten zu, sobald sie bereit ist (hubLink.ready()), und holt Fenster nach vorne. */
+const busWait = new Map();   // App-ID → Nachrichten, bis die App bereit ist
+const busReq = new Map();    // Anfrage-ID → { from: webContents-ID, to: App-ID, timer }
+const busOk = t => typeof t === "string" && t.length > 0 && t.length <= 100;
+function busDeliver(e, target, msg, o) {
+  const t = appById(target);
+  if (!t) return { ok: false, error: "Unbekannte App „" + target + "“." };
+  const r = runs.get(target);
+  if (r && r.ready && !r.win.isDestroyed()) { r.win.webContents.send("bus:msg", msg); if (o.focus) focusWin(r.win); return { ok: true, delivered: true }; }
+  if (!o.launch && !r) return { ok: false, notRunning: true, error: t.name + " läuft nicht." };
+  const I = inst(target), st = I.state();
+  if (!st) return { ok: false, notInstalled: true, error: t.name + " ist nicht installiert." };
+  if (!busWait.has(target)) busWait.set(target, []);
+  const q = busWait.get(target); if (q.length > 200) q.shift(); q.push(msg);
+  if (r) { if (o.focus) focusWin(r.win); }
+  else if (!I.verify(st).ok) { showHub({ view: "app", id: target }); return { ok: false, error: "Die Installation von " + t.name + " ist unvollständig. Bitte im HUB „Reparieren“ wählen." }; }
+  else if (appCfg(target).pw) showHub({ view: "app", id: target, lock: true });
+  else launch(t, st);
+  return { ok: true, queued: true };
+}
+ipcMain.handle("bus:send", (e, target, topic, data, opts) => {
+  if (!busOk(topic)) return { ok: false, error: "Ungültiges Thema." };
+  const src = appOf(e.sender), o = opts || {};
+  return busDeliver(e, String(target), { topic, data: data === undefined ? null : data, from: src ? src.id : "hub", fromName: src ? src.name : "HUB" }, o);
+});
+ipcMain.handle("bus:request", (e, target, topic, data, opts) => {
+  if (!busOk(topic)) return Promise.resolve({ ok: false, error: "Ungültiges Thema." });
+  const src = appOf(e.sender), o = opts || {}, id = crypto.randomBytes(8).toString("hex");
+  return new Promise(res => {
+    const timer = setTimeout(() => { busReq.delete(id); res({ ok: false, timeout: true, error: "Keine Antwort von " + (appName(target) || target) + "." }); }, Math.max(1000, Math.min(600000, +o.timeout || 30000)));
+    busReq.set(id, { to: String(target), res, timer });
+    const r = busDeliver(e, String(target), { topic, data: data === undefined ? null : data, from: src ? src.id : "hub", fromName: src ? src.name : "HUB", request: id }, o);
+    if (!r.ok) { clearTimeout(timer); busReq.delete(id); res(r); }
+  });
+});
+ipcMain.handle("bus:reply", (e, id, data, error) => {
+  const q = busReq.get(id);
+  if (!q || q.to !== wcApp.get(e.sender.id)) return { ok: false };
+  clearTimeout(q.timer); busReq.delete(id);
+  q.res(error ? { ok: false, error: String(error) } : { ok: true, data: data === undefined ? null : data });
+  return { ok: true };
+});
+ipcMain.handle("bus:broadcast", (e, topic, data) => {
+  if (!busOk(topic)) return { ok: false };
+  const src = appOf(e.sender), msg = { topic, data: data === undefined ? null : data, from: src ? src.id : "hub", fromName: src ? src.name : "HUB" };
+  let n = 0;
+  for (const [id, r] of runs) if (r.ready && !r.win.isDestroyed() && (!src || id !== src.id)) { r.win.webContents.send("bus:msg", msg); n++; }
+  return { ok: true, count: n };
+});
+ipcMain.handle("bus:focus", (e, target) => {
+  const id = target ? String(target) : wcApp.get(e.sender.id), r = runs.get(id);
+  if (r && !r.win.isDestroyed()) { focusWin(r.win); return { ok: true }; }
+  return { ok: false };
+});
+ipcMain.on("bus:apps", e => { e.returnValue = APPS.map(a => ({ id: a.id, name: a.name, installed: inst2(a.id), running: runs.has(a.id), ready: !!(runs.get(a.id) || {}).ready })); });
 /* ---------- Dateien mit der passenden App öffnen (ab 2.6.1) ----------
    Klickt man im Explorer einer App eine Datei an, die eine andere App öffnet (z. B. .py in Skriva → Codia),
    reicht die App sie hierher weiter. Welche App welche Endung öffnet, steht als „opens“ im Katalog. */
@@ -711,7 +770,8 @@ function linkClosed(wcId, appId) {
     if (j.from === wcId) { (gone[j.to] = gone[j.to] || []).push(id); jobs.delete(id); }
     else if (j.to === appId) jobs.delete(id);
   }
-  waiting.delete(appId); opening.delete(appId);
+  waiting.delete(appId); opening.delete(appId); busWait.delete(appId);
+  for (const [id, q] of busReq) if (q.to === appId) { clearTimeout(q.timer); busReq.delete(id); q.res({ ok: false, closed: true, error: (appName(appId) || appId) + " wurde geschlossen." }); }
   for (const to in gone) { const r = runs.get(to); if (r && !r.win.isDestroyed()) r.win.webContents.send("link:source-closed", gone[to]); }
 }
 

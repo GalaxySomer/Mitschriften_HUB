@@ -91,6 +91,23 @@ contextBridge.exposeInMainWorld("hubFile", {
   // Ziel-App: weitergereichte Datei empfangen ({parts, name, source, data?}); data nur, wenn die Ziel-App keinen Ordner hat. Danach hubLink.ready() aufrufen
   onFile: fn => ipcRenderer.on("open:file", (e, f) => fn(f))
 });
+// Allgemeiner Kanal zwischen den Apps (ab 2.7.0): beliebige Themen, ohne dass der HUB sie kennen muss
+contextBridge.exposeInMainWorld("hubBus", {
+  version: 1,
+  // Nachricht an eine App; opts: { launch: true (starten, falls sie nicht läuft), focus: true (Fenster nach vorne) }
+  send: (app, topic, data, opts) => ipcRenderer.invoke("bus:send", String(app), String(topic), data, opts || {}),
+  // Anfrage mit Antwort: → { ok, data } oder { ok: false, error, timeout?, closed? }; opts wie send, dazu timeout (ms)
+  request: (app, topic, data, opts) => ipcRenderer.invoke("bus:request", String(app), String(topic), data, opts || {}),
+  // an alle anderen laufenden Apps
+  broadcast: (topic, data) => ipcRenderer.invoke("bus:broadcast", String(topic), data),
+  // Nachrichten empfangen: fn({ topic, data, from, fromName, request? }); bei request mit reply(...) antworten. Gibt eine Abmelde-Funktion zurück
+  on: fn => { const h = (e, m) => fn(m); ipcRenderer.on("bus:msg", h); return () => ipcRenderer.removeListener("bus:msg", h); },
+  reply: (request, data, error) => ipcRenderer.invoke("bus:reply", String(request), data, error || null),
+  // eigenes Fenster (ohne app) oder das einer anderen App nach vorne holen
+  focus: app => ipcRenderer.invoke("bus:focus", app || null),
+  // alle Apps mit { id, name, installed, running, ready }
+  apps: () => ipcRenderer.sendSync("bus:apps")
+});
 contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),
   open: id => ipcRenderer.send("nav:open", String(id))

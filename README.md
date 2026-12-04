@@ -29,7 +29,7 @@ lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
 lib/python.js       Python finden oder laden, Umgebung .venv anlegen, pip, reine Pakete für Pyodide (für Codia und Skriva)
 lib/arduino.js      Arduino am PC: Anschlüsse finden, Board prüfen und hochladen mit avrdude, serielle Verbindung (für Assemblix)
-preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink und hubFile für die Verbindung zwischen den Apps)
+preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink, hubFile und hubBus für die Verbindung zwischen den Apps)
 ```
 
 Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest aus `app/features.json`).
@@ -194,3 +194,21 @@ Jede App kann im Katalog unter `opens` die Dateiendungen nennen, die sie öffnet
 | `onFile(fn)` | Ziel-App: Datei empfangen, `{ parts, name, source, data? }`. Danach `hubLink.ready()` aufrufen, dann kommen auch Dateien, die beim Start schon warteten |
 
 Hat die Ziel-App einen Ordner (eigenen oder über `folderFrom`), bekommt sie `parts` ab ihrem Ordner und öffnet die echte Datei; liegt die Datei außerhalb, antwortet `file` mit `outside: true`. Hat die Ziel-App keinen Ordner (Diaplot), kommt der Inhalt als `data` mit, `parts` ist `null`. Ältere Online-Kataloge ohne `opens` bekommen die Endungen aus der mitgelieferten `apps.json`.
+
+## Allgemeiner Kanal zwischen den Apps (ab 2.7.0)
+
+Damit neue Verbindungen zwischen den Apps kein neues HUB-Release brauchen, gibt es `window.hubBus`. Der HUB reicht Nachrichten nur weiter und muss ihre Themen nicht kennen. Was eine Nachricht bedeutet, legen die beteiligten Apps fest. Ein neues HUB-Release braucht es nur noch für echte HUB-Fähigkeiten (z. B. ein neues Gerät, eine neue Systemfunktion).
+
+| Aufruf | Zweck |
+|---|---|
+| `send(app, thema, daten, { launch, focus })` | Nachricht an eine App. `launch: true` startet sie bei Bedarf (mit Passwortabfrage), `focus: true` holt ihr Fenster nach vorne. Antwort `{ ok, delivered }`, `{ ok, queued }` oder `{ ok: false, error, notRunning?, notInstalled? }` |
+| `request(app, thema, daten, { launch, focus, timeout })` | Anfrage mit Antwort: `{ ok, data }` oder `{ ok: false, error, timeout?, closed? }` (Standard-Zeitlimit 30 s, höchstens 10 min) |
+| `broadcast(thema, daten)` | an alle anderen laufenden Apps |
+| `on(fn)` | empfangen: `fn({ topic, data, from, fromName, request? })`, gibt eine Abmelde-Funktion zurück |
+| `reply(request, daten, fehler?)` | auf eine Anfrage antworten (`request` aus der Nachricht) |
+| `focus(app?)` | eigenes Fenster oder das einer anderen App nach vorne holen |
+| `apps()` | alle Apps mit `{ id, name, installed, running, ready }` |
+
+Eine App, die Nachrichten empfängt, meldet sich wie bei `hubLink` mit `hubLink.ready()`. Erst danach werden Nachrichten zugestellt, die beim Start schon warteten. Daten werden wie bei `postMessage` kopiert (Objekte, Listen, Text, `Uint8Array` für Dateien). Themen sind frei wählbar (z. B. `"codia/run"`); am besten mit dem Namen der App davor, die sie versteht.
+
+Für ältere HUB-Versionen fragen Apps vorher `window.hubBus` ab und nutzen sonst ihren bisherigen Weg.

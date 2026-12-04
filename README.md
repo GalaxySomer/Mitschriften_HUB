@@ -29,7 +29,7 @@ lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
 lib/python.js       Python finden oder laden, Umgebung .venv anlegen, pip, reine Pakete für Pyodide (für Codia und Skriva)
 lib/arduino.js      Arduino am PC: Anschlüsse finden, Board prüfen und hochladen mit avrdude, serielle Verbindung (für Assemblix)
-preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink für die Verbindung zwischen den Apps)
+preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink und hubFile für die Verbindung zwischen den Apps)
 ```
 
 Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest aus `app/features.json`).
@@ -182,3 +182,15 @@ Codia nutzt das für Einsteiger-/Programmierer-Version und hell/dunkel.
 avrdude kommt aus dem Ordner `features/*/tools` der aufrufenden App, sonst aus Assemblix, sonst (ältere Skriva-Versionen) aus Skriva; unter Linux und macOS auch aus dem `PATH`. Es läuft immer nur ein avrdude gleichzeitig, und ein Anschluss mit offenem seriellen Monitor wird nicht angefasst. Die serielle Verbindung läuft unter Windows über `System.IO.Ports` in PowerShell (keine nativen Module), unter Linux und macOS über `stty` und das Gerät als Datei. Zum Testen ohne Board nimmt `HUB_ARDUINO_TEST_PORTS=/dev/pts/3` zusätzliche Anschlüsse in die Liste auf.
 
 Die älteren Aufrufe `mitschriftenNative.avrPorts/avrFlash` von Skriva bis 2.6.1 funktionieren weiter.
+
+## Dateien mit der passenden App öffnen (ab 2.6.1)
+
+Jede App kann im Katalog unter `opens` die Dateiendungen nennen, die sie öffnet (Skriva: `mitschrift`, `lernapp`, `pdf`; Codia: `py`, `pyw`; Assemblix: `asm`, `s`, `inc`; Diaplot: `diaplot`). Klickt man im Datei-Explorer einer App eine solche Datei an, reicht die App sie über `window.hubFile` weiter:
+
+| Aufruf | Zweck |
+|---|---|
+| `target(name)` | Welche andere installierte App öffnet diese Datei? `{ id, name }` oder `null` (die eigene App zählt nicht) |
+| `file(parts)` | Datei (Pfad wie bei `hubFs`, ab dem eigenen Ordner) an diese App geben. Der HUB startet sie bei Bedarf (mit Passwortabfrage) und holt sie nach vorne. Antwort `{ ok, app }` oder `{ ok: false, error, outside?, notInstalled? }` |
+| `onFile(fn)` | Ziel-App: Datei empfangen, `{ parts, name, source, data? }`. Danach `hubLink.ready()` aufrufen, dann kommen auch Dateien, die beim Start schon warteten |
+
+Hat die Ziel-App einen Ordner (eigenen oder über `folderFrom`), bekommt sie `parts` ab ihrem Ordner und öffnet die echte Datei; liegt die Datei außerhalb, antwortet `file` mit `outside: true`. Hat die Ziel-App keinen Ordner (Diaplot), kommt der Inhalt als `data` mit, `parts` ist `null`. Ältere Online-Kataloge ohne `opens` bekommen die Endungen aus der mitgelieferten `apps.json`.

@@ -6,6 +6,7 @@
   "category": "Lernen & Notizen",
   "repo": "GalaxySomer/Skriva",
   "branch": "main",
+  "opens": ["mitschrift", "lernapp", "pdf"],
   "color": "#5b6cff",
   "host": "mitschriften",
   "color2": "#8a4dff"
@@ -17,6 +18,7 @@
   "category": "Grafik & Diagramme",
   "repo": "GalaxySomer/Diaplot",
   "branch": "main",
+  "opens": ["diaplot"],
   "color": "#14a89e",
   "color2": "#3a6cf4",
   "designs": false
@@ -28,6 +30,7 @@
   "category": "Programmieren",
   "repo": "GalaxySomer/Codia",
   "branch": "main",
+  "opens": ["py", "pyw"],
   "color": "#f26b3a",
   "color2": "#d9367d",
   "designs": false,
@@ -45,6 +48,7 @@
   "category": "Programmieren",
   "repo": "GalaxySomer/Assemblix",
   "branch": "main",
+  "opens": ["asm", "s", "inc"],
   "color": "#12a46a",
   "color2": "#0b7ea8",
   "designs": false,

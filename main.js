@@ -643,6 +643,45 @@ ipcMain.on("link:ready", e => {
   if (!r || r.win.webContents.id !== e.sender.id) return;
   r.ready = true;
   (waiting.get(id) || []).splice(0).forEach(j => e.sender.send("link:edit", j));
+  (opening.get(id) || []).splice(0).forEach(f => e.sender.send("open:file", f));
+});
+/* ---------- Dateien mit der passenden App öffnen (ab 2.6.1) ----------
+   Klickt man im Explorer einer App eine Datei an, die eine andere App öffnet (z. B. .py in Skriva → Codia),
+   reicht die App sie hierher weiter. Welche App welche Endung öffnet, steht als „opens“ im Katalog. */
+const opening = new Map();   // App-ID → Dateien, bis die App bereit ist
+const extOf = name => { const m = /\.([^.\\/]+)$/.exec(String(name || "")); return m ? m[1].toLowerCase() : ""; };
+function opener(name, except) {
+  const x = extOf(name); if (!x) return null;
+  return APPS.find(a => a.id !== except && Array.isArray(a.opens) && a.opens.includes(x) && inst2(a.id)) || null;
+}
+ipcMain.on("open:target", (e, name) => { const src = appOf(e.sender), t = opener(name, src && src.id); e.returnValue = t ? { id: t.id, name: t.name } : null; });
+ipcMain.handle("open:file", (e, parts) => {
+  try {
+    const src = appOf(e.sender), full = inRoot(e, parts), name = path.basename(full);
+    const t = opener(name, src && src.id);
+    if (!t) return { ok: false, error: "Keine andere App öffnet „" + name + "“." };
+    if (!fs.existsSync(full)) return { ok: false, error: "„" + name + "“ gibt es nicht mehr." };
+    // Ziel mit Ordner: Datei dort öffnen (Speichern landet in derselben Datei). Ziel ohne Ordner (z. B. Diaplot): Inhalt mitschicken.
+    const troot = rootPath(t.id);
+    const rel = troot ? path.relative(troot, full) : null;
+    if (troot && (!rel || rel.startsWith("..") || path.isAbsolute(rel))) return { ok: false, outside: true, error: t.name + " benutzt einen anderen Ordner. Wähle in " + t.name + " denselben Ordner wie in " + (src ? src.name : "dieser App") + ", dann geht es." };
+    const I = inst(t.id), st = I.state();
+    if (!st) return { ok: false, notInstalled: true };
+    if (!runs.has(t.id) && !I.verify(st).ok) { showHub({ view: "app", id: t.id }); return { ok: false, error: "Die Installation von " + t.name + " ist unvollständig. Bitte im HUB „Reparieren“ wählen." }; }
+    const f = { parts: troot ? rel.split(path.sep) : null, name, source: src ? src.name : "HUB", sourceId: src ? src.id : null };
+    if (!troot) {
+      if (fs.statSync(full).size > 50 * 1024 * 1024) return { ok: false, error: "„" + name + "“ ist zu groß zum Weitergeben." };
+      f.data = new Uint8Array(fs.readFileSync(full));
+    }
+    const r = runs.get(t.id);
+    if (r && r.ready) { r.win.webContents.send("open:file", f); focusWin(r.win); return { ok: true, app: t.name }; }
+    if (!opening.has(t.id)) opening.set(t.id, []);
+    opening.get(t.id).push(f);
+    if (r) focusWin(r.win);
+    else if (appCfg(t.id).pw) showHub({ view: "app", id: t.id, lock: true });
+    else launch(t, st);
+    return { ok: true, app: t.name };
+  } catch (er) { return { ok: false, error: er.message }; }
 });
 ipcMain.handle("link:reply", (e, jobId, block, error) => {
   const j = jobs.get(jobId);
@@ -671,7 +710,7 @@ function linkClosed(wcId, appId) {
     if (j.from === wcId) { (gone[j.to] = gone[j.to] || []).push(id); jobs.delete(id); }
     else if (j.to === appId) jobs.delete(id);
   }
-  waiting.delete(appId);
+  waiting.delete(appId); opening.delete(appId);
   for (const to in gone) { const r = runs.get(to); if (r && !r.win.isDestroyed()) r.win.webContents.send("link:source-closed", gone[to]); }
 }
 

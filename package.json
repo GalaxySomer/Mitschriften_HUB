@@ -1,7 +1,7 @@
 {
   "name": "hub-launcher",
   "productName": "HUB",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "description": "HUB – installiert, aktualisiert und startet Apps wie Skriva",
   "main": "main.js",
   "author": "HUB",

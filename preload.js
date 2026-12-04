@@ -84,6 +84,13 @@ contextBridge.exposeInMainWorld("hubApp", {
 });
 // App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
 // Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.
+// Dateien mit der passenden App öffnen (ab 2.6.1): target(name) → {id, name} oder null; file(parts) gibt die Datei weiter
+contextBridge.exposeInMainWorld("hubFile", {
+  target: name => ipcRenderer.sendSync("open:target", String(name || "")),
+  file: parts => ipcRenderer.invoke("open:file", parts),
+  // Ziel-App: weitergereichte Datei empfangen ({parts, name, source, data?}); data nur, wenn die Ziel-App keinen Ordner hat. Danach hubLink.ready() aufrufen
+  onFile: fn => ipcRenderer.on("open:file", (e, f) => fn(f))
+});
 contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),
   open: id => ipcRenderer.send("nav:open", String(id))

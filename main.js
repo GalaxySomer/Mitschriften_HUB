@@ -697,6 +697,7 @@ ipcMain.handle("link:update", (e, jobId, payload) => {
   const r = runs.get(j.to);
   if (!r || r.win.isDestroyed()) return { ok: false, closed: true };
   r.win.webContents.send("link:update", Object.assign({}, payload || {}, { job: jobId }));
+  if (payload && payload.run) focusWin(r.win);   // Skriva lässt Code in Codia laufen: Codia nach vorne (für input())
   return { ok: true };
 });
 ipcMain.on("link:installed", (e, id) => { e.returnValue = inst2(id); });

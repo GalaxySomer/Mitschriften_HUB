@@ -597,7 +597,12 @@ function createAppWindow(a, onReady) {
     maybeQuit();
   });
   win.webContents.on("did-create-window", child => { const cid = child.webContents.id; wcApp.set(cid, a.id); child.on("closed", () => wcApp.delete(cid)); });
-  win.webContents.on("did-start-loading", () => { const r = runs.get(a.id); if (r) r.ready = false; });
+  // nur ein Neuladen der Seite selbst (nicht ein iframe darin) macht die App wieder „nicht bereit“
+  win.webContents.on("did-start-navigation", (e, url, inPlace, isMain) => {
+    const main = e && typeof e.isMainFrame === "boolean" ? e.isMainFrame : isMain, same = e && typeof e.isSameDocument === "boolean" ? e.isSameDocument : inPlace;
+    if (!main || same) return;
+    const r = runs.get(a.id); if (r) r.ready = false;
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:|^mailto:/i.test(url)) { shell.openExternal(url); return { action: "deny" }; }
     return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: appIcon(a) } };

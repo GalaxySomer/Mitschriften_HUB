@@ -80,7 +80,9 @@ contextBridge.exposeInMainWorld("hubArduino", {
 contextBridge.exposeInMainWorld("hubApp", {
   options: () => ipcRenderer.sendSync("app:options"),
   onOptions: fn => ipcRenderer.on("app:options", (e, o) => fn(o)),
-  openSettings: () => ipcRenderer.send("app:openSettings")
+  openSettings: () => ipcRenderer.send("app:openSettings"),
+  // eigene Einstellung ändern (ab 2.8.0) → { ok, options }
+  setOption: (key, val) => ipcRenderer.invoke("app:setOption", String(key), String(val))
 });
 // App-Umschalter: installierte Apps anzeigen und zu einer anderen App oder zum HUB wechseln, ohne diese App zu schließen.
 // Eine App setzt dafür nur einen leeren Platzhalter <span id="hub-switcher"></span> in ihre Kopfzeile, den Rest macht der HUB.
@@ -107,6 +109,27 @@ contextBridge.exposeInMainWorld("hubBus", {
   focus: app => ipcRenderer.invoke("bus:focus", app || null),
   // alle Apps mit { id, name, installed, running, ready }
   apps: () => ipcRenderer.sendSync("bus:apps")
+});
+// Browser-Apps (ab 2.8.0, Librario): Webseiten in <webview>, neue Fenster als Tabs, Tastenkürzel und Downloads über den HUB. Siehe main.js „Browser-Apps“
+contextBridge.exposeInMainWorld("hubWeb", {
+  version: 1,
+  // Seite will ein neues Fenster öffnen: fn({ url, disposition, from })
+  onOpen: fn => { const h = (e, v) => fn(v); ipcRenderer.on("web:open", h); return () => ipcRenderer.removeListener("web:open", h); },
+  // Tastenkürzel, während eine Webseite den Fokus hat: fn({ key, code, ctrl, shift, alt, from })
+  onKey: fn => { const h = (e, v) => fn(v); ipcRenderer.on("web:key", h); return () => ipcRenderer.removeListener("web:key", h); },
+  // Downloads: fn({ id, name, url, total, received, state: progressing|done|cancelled|failed, paused, target, saved, parts, error })
+  onDownload: fn => { const h = (e, v) => fn(v); ipcRenderer.on("web:dl", h); return () => ipcRenderer.removeListener("web:dl", h); },
+  downloads: () => fsc("web:downloads"),
+  // where: { parts, name } im Ordner der App · { pick: true, name, dir? } mit Dialog · { downloads: true, name } in „Downloads“
+  save: (id, where) => fsc("web:save", String(id), where || {}),
+  cancel: id => fsc("web:dl", String(id), "cancel"),
+  pause: id => fsc("web:dl", String(id), "pause"),
+  resume: id => fsc("web:dl", String(id), "resume"),
+  open: id => fsc("web:dl", String(id), "open"),
+  reveal: id => fsc("web:dl", String(id), "reveal"),
+  forget: id => fsc("web:dl", String(id), "forget"),
+  folders: () => fsc("web:folders"),
+  clear: what => fsc("web:clear", what || [])
 });
 contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),

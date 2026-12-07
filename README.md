@@ -1,6 +1,6 @@
 # HUB
 
-Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften), [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken) [Codia](https://github.com/GalaxySomer/Codia) (Python-IDE) und [Assemblix](https://github.com/GalaxySomer/Assemblix) (AVR-Assembler, Arduino-Simulation und echter Arduino).
+Der HUB installiert, aktualisiert und startet Apps aus ihren GitHub-Repositorys, ähnlich wie eine App-Suite oder ein Spiele-Launcher. Dabei sind [Skriva](https://github.com/GalaxySomer/Skriva) (Mitschriften), [Diaplot](https://github.com/GalaxySomer/Diaplot) (Diagramme und Grafiken) [Codia](https://github.com/GalaxySomer/Codia) (Python-IDE), [Assemblix](https://github.com/GalaxySomer/Assemblix) (AVR-Assembler, Arduino-Simulation und echter Arduino) und [Librario](https://github.com/GalaxySomer/Librario) (Browser mit Downloads in den Projektordner).
 
 ## Für Benutzer
 
@@ -29,7 +29,7 @@ lib/requires.js     Abhängigkeiten (Mindestversion des HUB oder anderer Apps)
 lib/selfupdate.js   Selbst-Update über GitHub-Releases dieses Repositorys
 lib/python.js       Python finden oder laden, Umgebung .venv anlegen, pip, reine Pakete für Pyodide (für Codia und Skriva)
 lib/arduino.js      Arduino am PC: Anschlüsse finden, Board prüfen und hochladen mit avrdude, serielle Verbindung (für Assemblix)
-preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink, hubFile und hubBus für die Verbindung zwischen den Apps)
+preload.js          Brücke für die laufenden Apps (Dialoge, PDF, Arduino, Design, hubLink, hubFile und hubBus für die Verbindung zwischen den Apps, hubWeb für Browser-Apps)
 ```
 
 Eine App braucht in ihrem Repository `app/manifest.json` (Version, Features, Dateien mit SHA-256) und `app/index.template.html`, wie bei Skriva (`tools/build.js` dort erzeugt das Manifest aus `app/features.json`).
@@ -212,3 +212,18 @@ Damit neue Verbindungen zwischen den Apps kein neues HUB-Release brauchen, gibt 
 Eine App, die Nachrichten empfängt, meldet sich wie bei `hubLink` mit `hubLink.ready()`. Erst danach werden Nachrichten zugestellt, die beim Start schon warteten. Daten werden wie bei `postMessage` kopiert (Objekte, Listen, Text, `Uint8Array` für Dateien). Themen sind frei wählbar (z. B. `"codia/run"`); am besten mit dem Namen der App davor, die sie versteht.
 
 Für ältere HUB-Versionen fragen Apps vorher `window.hubBus` ab und nutzen sonst ihren bisherigen Weg.
+
+## Browser-Apps (ab 2.8.0, für Librario)
+
+Eine App mit `"browser": true` im Katalog darf Webseiten in `<webview>` zeigen. Die Seiten laufen ohne preload und in der Sandbox, in einer eigenen Sitzung je App (`persist:web-<id>`), ohne „Electron“ im User-Agent.
+
+| `window.hubWeb` | Zweck |
+|---|---|
+| `onOpen(fn)` | Seite will ein neues Fenster öffnen (`target="_blank"`, `window.open`) → `{ url, disposition, from }`, die App macht einen Tab daraus |
+| `onKey(fn)` | Tastenkürzel (Strg+T, Strg+W, Strg+L, F5 …), während eine Webseite den Fokus hat |
+| `onDownload(fn)`, `downloads()` | Downloads mit Fortschritt `{ id, name, url, total, received, state, paused, target, saved, parts }` |
+| `save(id, where)` | Ziel festlegen: `{ parts, name }` im Ordner der App, `{ pick: true }` mit Dialog, `{ downloads: true }` in „Downloads“. Geht auch, während die Datei noch lädt |
+| `cancel/pause/resume/open/reveal/forget(id)` | Download steuern, Datei öffnen oder im Explorer zeigen |
+| `clear(["cache", "cookies", "storage"])` | Browserdaten löschen |
+
+Downloads laden zuerst in einen Zwischenordner (`userData/web-downloads`), der HUB verschiebt die Datei ans Ziel, sobald beides da ist. Links aus anderen Apps öffnet der HUB in der Browser-App (hubBus-Thema `web/open`), solange deren Einstellung `links` nicht `extern` ist. Neu für alle Apps: `hubApp.setOption(key, value)` ändert eine eigene Einstellung.

@@ -58,5 +58,23 @@
    "svg": "app/core/assets/assemblix.svg",
    "png": "app/core/assets/assemblix.png"
   }
+ },
+ {
+  "id": "librario",
+  "name": "Librario",
+  "tagline": "Browser im HUB – Tabs, Lesezeichen und Downloads direkt in deinen Projektordner",
+  "category": "Internet",
+  "repo": "GalaxySomer/Librario",
+  "branch": "main",
+  "color": "#0ea5e9",
+  "color2": "#a855f7",
+  "designs": false,
+  "folderFrom": "skriva",
+  "browser": true,
+  "minHub": "2.8.0",
+  "icon": {
+   "svg": "app/core/assets/librario.svg",
+   "png": "app/core/assets/librario.png"
+  }
  }
 ]

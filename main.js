@@ -5,7 +5,7 @@
 "use strict";
 // Selbst-Update, zweiter Teil: diese (neue) exe ersetzt die alte und startet sie, sonst nichts
 if (process.argv.some(a => a.startsWith("--finish-update="))) { require("./update-helper"); return; }
-const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents, Notification } = require("electron");
+const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents, Notification, safeStorage } = require("electron");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { pathToFileURL } = require("url");
 const { spawn, execFile } = require("child_process");
@@ -521,6 +521,7 @@ ipcMain.handle("fs:reveal", fsCall(async (e, parts) => { shell.showItemInFolder(
    eigener Ort per Dialog oder Downloads), der HUB verschiebt die Datei dann dorthin, auch wenn sie noch lädt. */
 const webSessions = new Set();
 const dls = new Map();   // Download-ID → { id, item, host, app, tmp, target, state, … }
+// (ab 2.9.0 auch: Suchvorschläge, „Im Internet suchen“ in allen Apps, Passwörter über KeePassXC – siehe unten)
 const isWebUrl = u => /^(https?:|about:blank$|data:)/i.test(String(u || ""));
 const dlTmpDir = id => path.join(app.getPath("userData"), "web-downloads", id);
 const cleanName = n => (String(n || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 180)) || "download";
@@ -668,6 +669,70 @@ ipcMain.handle("web:clear", fsCall(async (e, what) => {
   if (w.includes("storage")) st.push("localstorage", "indexdb", "websql", "serviceworkers", "cachestorage", "filesystem", "shadercache");
   if (st.length) await s.clearStorageData({ storages: st });
   return true;
+}));
+
+// Suchvorschläge der Suchmaschine (ab 2.9.0): holt der HUB, weil die Seiten der Suchmaschinen fremde Adressen nicht lesen lassen
+const SUGGEST = {
+  duckduckgo: q => "https://duckduckgo.com/ac/?type=list&kl=de-de&q=" + q,
+  google: q => "https://suggestqueries.google.com/complete/search?client=firefox&hl=de&ie=utf-8&oe=utf-8&q=" + q,
+  ecosia: q => "https://ac.ecosia.org/autocomplete?type=list&q=" + q,
+  startpage: q => "https://duckduckgo.com/ac/?type=list&kl=de-de&q=" + q,
+  bing: q => "https://api.bing.com/osjson.aspx?market=de-DE&query=" + q
+};
+ipcMain.handle("web:suggest", fsCall(async (e, engine, q) => {
+  if (!webApp(e)) throw new Error("Keine Browser-App.");
+  q = String(q || "").trim().slice(0, 200);
+  if (!q) return [];
+  const url = (SUGGEST[engine] || SUGGEST.duckduckgo)(encodeURIComponent(q));
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 2500);
+  try {
+    const r = await net.fetch(url, { signal: ac.signal, credentials: "omit", headers: { "Accept": "application/json" } });
+    if (!r.ok) return [];
+    const d = JSON.parse(await r.text());
+    const list = Array.isArray(d) && Array.isArray(d[1]) ? d[1] : Array.isArray(d) ? d.map(x => x && x.phrase) : [];
+    return list.filter(x => typeof x === "string" && x.length < 200).slice(0, 8);
+  } catch (er) { return []; } finally { clearTimeout(t); }
+}));
+/* „Im Internet suchen“ beim Markieren in den anderen Apps (ab 2.9.0): Knopf kommt aus preload.js, Suche öffnet die Browser-App */
+const browserFor = from => APPS.find(x => x.browser && (!from || x.id !== from.id) && inst2(x.id)) || null;
+ipcMain.on("web:searchInfo", e => {
+  const a = appOf(e.sender), b = !a || a.browser ? null : browserFor(a);
+  e.returnValue = { on: !!b && appOptions(b.id).markieren !== "aus", name: b ? b.name : "" };
+});
+ipcMain.on("web:search", (e, q) => {
+  q = String(q || "").replace(/\s+/g, " ").trim().slice(0, 500);
+  const a = appOf(e.sender), b = browserFor(a);
+  if (!q) return;
+  if (!b) return shell.openExternal("https://duckduckgo.com/?q=" + encodeURIComponent(q));
+  const r = busDeliver(null, b.id, { topic: "web/search", data: { q, from: a ? a.name : "" }, from: a ? a.id : "hub", fromName: a ? a.name : "HUB" }, { launch: true, focus: true });
+  if (!r.ok) shell.openExternal("https://duckduckgo.com/?q=" + encodeURIComponent(q));
+});
+/* ---------- Passwörter über KeePassXC (ab 2.9.0) ----------
+   Der HUB speichert keine Passwörter: KeePassXC (Open Source) verwaltet sie, der HUB vermittelt nur für Browser-Apps (lib/keepassxc.js). */
+let kpx = null;
+function keepass() {
+  if (kpx) return kpx;
+  const { KeePassXC, candidates } = require("./lib/keepassxc");
+  const protect = safeStorage.isEncryptionAvailable() ? { enc: s => safeStorage.encryptString(s), dec: b => safeStorage.decryptString(b) } : null;
+  kpx = new KeePassXC({ store: path.join(app.getPath("userData"), "keepassxc.json"), protect, candidates });
+  kpx.on("state", s => { for (const r of runs.values()) if (r.app.browser && !r.win.isDestroyed()) r.win.webContents.send("pass:state", s); });
+  return kpx;
+}
+const passCall = fn => fsCall(async (e, ...a) => { if (!webApp(e)) throw new Error("Keine Browser-App."); try { return await fn(e, ...a); } catch (er) { if (er.code) er.message = er.code + "|" + er.message; throw er; } });
+const webUrl = u => { const s = String(u || ""); if (!/^https?:\/\//i.test(s) || s.length > 2000) throw new Error("Ungültige Adresse."); return s; };
+ipcMain.handle("pass:status", passCall(() => keepass().status()));
+ipcMain.handle("pass:associate", passCall(() => keepass().associate()));
+ipcMain.handle("pass:logins", passCall((e, url, submitUrl, unlock) => keepass().logins(webUrl(url), submitUrl ? webUrl(submitUrl) : null, !!unlock)));
+ipcMain.handle("pass:totp", passCall((e, uuid) => keepass().totp(String(uuid || ""))));
+ipcMain.handle("pass:save", passCall((e, o) => keepass().saveLogin({ url: webUrl(o && o.url), submitUrl: o && o.submitUrl ? webUrl(o.submitUrl) : null, login: String((o && o.login) || ""), password: String((o && o.password) || ""), uuid: o && o.uuid ? String(o.uuid) : null })));
+ipcMain.handle("pass:generate", passCall(() => keepass().generate()));
+// keepassxc-proxy.exe selbst suchen, falls KeePassXC woanders installiert ist
+ipcMain.handle("pass:locate", passCall(async e => {
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: "keepassxc-proxy im Ordner von KeePassXC wählen", properties: ["openFile"], filters: process.platform === "win32" ? [{ name: "keepassxc-proxy", extensions: ["exe"] }] : [] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  if (!/keepassxc-proxy/i.test(path.basename(r.filePaths[0]))) throw new Error("Das ist nicht keepassxc-proxy.");
+  keepass().setProxy(r.filePaths[0]);
+  return keepass().status();
 }));
 
 /* ---------- Zwischen Apps wechseln (App-Umschalter in den App-Fenstern) ---------- */
@@ -1155,7 +1220,7 @@ ipcMain.handle("avr-flash", async (event, o) => {
 
 // HUB.exe erneut gestartet: den laufenden HUB zeigen statt einen zweiten zu öffnen
 app.on("second-instance", () => showHub());
-app.on("before-quit", () => { quitting = true; });
+app.on("before-quit", () => { quitting = true; if (kpx) kpx.stop(); });
 app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: "Ansicht", submenu: [
     { role: "reload", label: "Neu laden" }, { role: "toggleDevTools", label: "Entwicklertools" }, { type: "separator" },

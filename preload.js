@@ -129,7 +129,22 @@ contextBridge.exposeInMainWorld("hubWeb", {
   reveal: id => fsc("web:dl", String(id), "reveal"),
   forget: id => fsc("web:dl", String(id), "forget"),
   folders: () => fsc("web:folders"),
-  clear: what => fsc("web:clear", what || [])
+  clear: what => fsc("web:clear", what || []),
+  // Suchvorschläge der Suchmaschine (ab 2.9.0): engine = duckduckgo|google|ecosia|startpage|bing → [Text, …]
+  suggest: (engine, q) => fsc("web:suggest", String(engine), String(q))
+});
+// Passwörter über KeePassXC (ab 2.9.0, nur Browser-Apps). Fehler haben name = Code (NOT_FOUND, LOCKED, NOT_ASSOCIATED, DENIED, TIMEOUT …)
+const kpc = (ch, ...a) => ipcRenderer.invoke(ch, ...a).then(r => { if (r && r.ok) return r.v; const m = String((r && r.error) || "Fehler"), i = m.indexOf("|"); const er = new Error(i > 0 ? m.slice(i + 1) : m); er.name = i > 0 ? m.slice(0, i) : "Error"; throw er; });
+contextBridge.exposeInMainWorld("hubPass", {
+  version: 1,
+  status: () => kpc("pass:status"),
+  associate: () => kpc("pass:associate"),
+  logins: (url, submitUrl, unlock) => kpc("pass:logins", String(url), submitUrl ? String(submitUrl) : null, !!unlock),
+  totp: uuid => kpc("pass:totp", String(uuid)),
+  save: o => kpc("pass:save", o || {}),
+  generate: () => kpc("pass:generate"),
+  locate: () => kpc("pass:locate"),
+  onState: fn => { const h = (e, v) => fn(v); ipcRenderer.on("pass:state", h); return () => ipcRenderer.removeListener("pass:state", h); }
 });
 contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),
@@ -195,8 +210,64 @@ function mountSwitcher() {
   ipcRenderer.on("nav:changed", dot);
   dot();
 }
+/* „Im Internet suchen“ (ab 2.9.0): Markiert man in einer App Text, erscheint darunter ein Knopf, der die Suche im Browser des HUB (Librario) öffnet.
+   Nur, wenn eine Browser-App installiert ist und ihre Einstellung „markieren“ an ist. */
+const SEARCH_CSS = `
+:host { all: initial; position: fixed; z-index: 2147483600; font: 600 12.5px "Segoe UI", system-ui, -apple-system, sans-serif; }
+button { display: inline-flex; align-items: center; gap: 6px; border: 0; cursor: pointer; padding: 6px 12px 6px 9px; border-radius: 99px; color: #fff; font: inherit; white-space: nowrap;
+  background: linear-gradient(135deg, #0ea5e9, #a855f7); box-shadow: 0 6px 18px rgba(15, 23, 42, .25), 0 0 0 1px rgba(255, 255, 255, .25) inset; animation: in .12s ease-out; }
+button:hover { filter: brightness(1.08); }
+svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
+@keyframes in { from { opacity: 0; transform: translateY(-3px); } }
+`;
+function mountSearch() {
+  if (document.getElementById("__hub-search")) return;
+  const host = document.createElement("div");
+  host.id = "__hub-search"; host.hidden = true;
+  const root = host.attachShadow({ mode: "closed" });
+  root.innerHTML = "<style>" + SEARCH_CSS + '</style><button title="Markierten Text im Internet suchen"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Im Internet suchen</span></button>';
+  document.documentElement.appendChild(host);
+  const btn = root.querySelector("button");
+  let text = "", timer = 0;
+  const hide = () => { host.hidden = true; text = ""; };
+  // markierter Text und Stelle: normale Markierung oder Markierung in einem Eingabefeld
+  const current = () => {
+    const a = document.activeElement;
+    if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" && /^(text|search|url|email|)$/i.test(a.type)) && a.selectionStart !== a.selectionEnd && a.type !== "password") {
+      const r = a.getBoundingClientRect();
+      return { t: a.value.slice(a.selectionStart, a.selectionEnd), rect: { left: r.left + 8, bottom: Math.min(r.bottom, r.top + 40) } };
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const rg = sel.getRangeAt(0), rs = rg.getClientRects(), last = rs.length ? rs[rs.length - 1] : rg.getBoundingClientRect();
+    if (!last || !last.width && !last.height) return null;
+    const first = rs.length ? rs[0] : last;
+    return { t: sel.toString(), rect: { left: Math.min(first.left, last.left), bottom: last.bottom } };
+  };
+  const check = () => {
+    const c = current(), t = c ? c.t.replace(/\s+/g, " ").trim() : "";
+    if (!t || t.length < 2 || t.length > 300) return hide();
+    let info = null; try { info = ipcRenderer.sendSync("web:searchInfo"); } catch (e) {}
+    if (!info || !info.on) return hide();
+    text = t;
+    btn.querySelector("span").textContent = "Im Internet suchen";
+    btn.title = "„" + (t.length > 60 ? t.slice(0, 58) + "…" : t) + "“ in " + info.name + " suchen";
+    host.hidden = false;
+    const w = host.offsetWidth || 150;
+    host.style.left = Math.max(6, Math.min(innerWidth - w - 6, c.rect.left)) + "px";
+    host.style.top = Math.max(6, Math.min(innerHeight - 40, c.rect.bottom + 8)) + "px";
+  };
+  btn.addEventListener("mousedown", e => e.preventDefault());   // Markierung bleibt bestehen
+  btn.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); const t = text; hide(); if (t) ipcRenderer.send("web:search", t); });
+  document.addEventListener("selectionchange", () => { clearTimeout(timer); timer = setTimeout(check, 250); });
+  document.addEventListener("mouseup", e => { if (e.composedPath().includes(host)) return; clearTimeout(timer); timer = setTimeout(check, 120); }, true);
+  document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); }, true);
+  document.addEventListener("scroll", hide, true);
+  window.addEventListener("blur", hide);
+}
 window.addEventListener("DOMContentLoaded", () => {
   mountSwitcher();
+  mountSearch();   // zeigt sich nur, wenn der HUB es erlaubt (nicht in der Browser-App selbst)
   // falls die App ihre Kopfzeile erst später baut
   if (!document.getElementById("hub-switcher")) { const mo = new MutationObserver(() => { if (document.getElementById("hub-switcher")) { mo.disconnect(); mountSwitcher(); } }); mo.observe(document.documentElement, { childList: true, subtree: true }); setTimeout(() => mo.disconnect(), 15000); }
 });

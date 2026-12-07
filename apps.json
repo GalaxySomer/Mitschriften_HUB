@@ -71,7 +71,7 @@
   "designs": false,
   "folderFrom": "skriva",
   "browser": true,
-  "minHub": "2.8.0",
+  "minHub": "2.9.0",
   "icon": {
    "svg": "app/core/assets/librario.svg",
    "png": "app/core/assets/librario.png"

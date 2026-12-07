@@ -225,5 +225,10 @@ Eine App mit `"browser": true` im Katalog darf Webseiten in `<webview>` zeigen. 
 | `save(id, where)` | Ziel festlegen: `{ parts, name }` im Ordner der App, `{ pick: true }` mit Dialog, `{ downloads: true }` in „Downloads“. Geht auch, während die Datei noch lädt |
 | `cancel/pause/resume/open/reveal/forget(id)` | Download steuern, Datei öffnen oder im Explorer zeigen |
 | `clear(["cache", "cookies", "storage"])` | Browserdaten löschen |
+| `suggest(engine, q)` | Suchvorschläge der Suchmaschine (ab 2.9.0), holt der HUB |
 
 Downloads laden zuerst in einen Zwischenordner (`userData/web-downloads`), der HUB verschiebt die Datei ans Ziel, sobald beides da ist. Links aus anderen Apps öffnet der HUB in der Browser-App (hubBus-Thema `web/open`), solange deren Einstellung `links` nicht `extern` ist. Neu für alle Apps: `hubApp.setOption(key, value)` ändert eine eigene Einstellung.
+
+**Passwörter (ab 2.9.0):** `window.hubPass` verbindet Browser-Apps mit [KeePassXC](https://keepassxc.org) (Open Source). Der HUB speichert keine Passwörter: `lib/keepassxc.js` startet `keepassxc-proxy` und spricht das Protokoll von keepassxc-browser (NaCl box über `tweetnacl`). Gespeichert wird nur die Verbindung je Datenbank (id und öffentlicher Erkennungsschlüssel) in `userData/keepassxc.json`, mit Electron `safeStorage` verschlüsselt. Aufrufe: `status`, `associate`, `logins(url)`, `save({url, login, password, uuid?})`, `generate`, `totp(uuid)`, `locate` (keepassxc-proxy selbst wählen), `onState`.
+
+**„Im Internet suchen“ (ab 2.9.0):** `preload.js` zeigt in allen Apps unter markiertem Text einen Knopf, wenn eine Browser-App installiert ist und deren Einstellung `markieren` nicht `aus` ist. Ein Klick schickt `web/search` `{ q }` an die Browser-App (ohne Browser-App: DuckDuckGo im normalen Browser).

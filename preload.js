@@ -233,14 +233,17 @@ function mountSearch() {
   // markierter Text und Stelle: normale Markierung oder Markierung in einem Eingabefeld
   const current = () => {
     const a = document.activeElement;
-    if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" && /^(text|search|url|email|)$/i.test(a.type)) && a.selectionStart !== a.selectionEnd && a.type !== "password") {
-      const r = a.getBoundingClientRect();
+    // Eingabefeld: nur sichtbare, echte Felder (versteckte Textfelder von Editoren behalten sonst ihre alte Markierung)
+    const field = a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" && /^(text|search|url|email|)$/i.test(a.type)) && a.type !== "password";
+    if (field) {
+      const r = a.getBoundingClientRect(), cs = getComputedStyle(a);
+      if (a.selectionStart === a.selectionEnd || r.width < 24 || r.height < 12 || cs.opacity === "0" || cs.visibility === "hidden" || a.closest("[aria-hidden=true]")) return null;
       return { t: a.value.slice(a.selectionStart, a.selectionEnd), rect: { left: r.left + 8, bottom: Math.min(r.bottom, r.top + 40) } };
     }
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
     const rg = sel.getRangeAt(0), rs = rg.getClientRects(), last = rs.length ? rs[rs.length - 1] : rg.getBoundingClientRect();
-    if (!last || !last.width && !last.height) return null;
+    if (!last || !last.width && !last.height || last.bottom < 0 || last.top > innerHeight) return null;
     const first = rs.length ? rs[0] : last;
     return { t: sel.toString(), rect: { left: Math.min(first.left, last.left), bottom: last.bottom } };
   };
@@ -260,8 +263,14 @@ function mountSearch() {
   btn.addEventListener("mousedown", e => e.preventDefault());   // Markierung bleibt bestehen
   btn.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); const t = text; hide(); if (t) ipcRenderer.send("web:search", t); });
   document.addEventListener("selectionchange", () => { clearTimeout(timer); timer = setTimeout(check, 250); });
+  // Klick woanders oder Tippen: Knopf sofort weg, nach dem Loslassen neu prüfen (sonst bleibt er stehen, wenn eine App die Markierung selbst entfernt)
+  document.addEventListener("mousedown", e => { if (!e.composedPath().includes(host)) { clearTimeout(timer); hide(); } }, true);
   document.addEventListener("mouseup", e => { if (e.composedPath().includes(host)) return; clearTimeout(timer); timer = setTimeout(check, 120); }, true);
-  document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); }, true);
+  document.addEventListener("keydown", e => { if (e.key === "Shift" || e.ctrlKey || e.metaKey) return; clearTimeout(timer); hide(); }, true);
+  document.addEventListener("keyup", e => { if (e.shiftKey || e.key === "Shift") { clearTimeout(timer); timer = setTimeout(check, 150); } }, true);
+  document.addEventListener("input", () => { clearTimeout(timer); hide(); }, true);
+  // Sicherheitsnetz: Markierung weg, ohne dass ein Ereignis kam
+  setInterval(() => { if (!host.hidden) { const c = current(); if (!c || c.t.replace(/\s+/g, " ").trim() !== text) hide(); } }, 700);
   document.addEventListener("scroll", hide, true);
   window.addEventListener("blur", hide);
 }

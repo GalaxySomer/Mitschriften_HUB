@@ -438,6 +438,14 @@ ipcMain.handle("hub:setOption", (e, id, key, val) => {
   return { ok: true, options: appOptions(id) };
 });
 ipcMain.on("app:options", e => { const a = appOf(e.sender); e.returnValue = a ? appOptions(a.id) : {}; });
+// eine App ändert eine eigene Einstellung selbst (ab 2.8.0), z. B. Librario „Downloads: nicht mehr fragen“
+ipcMain.handle("app:setOption", (e, key, val) => {
+  const a = appOf(e.sender); if (!a) return { ok: false, error: "Unbekannte App." };
+  const s = appSettings(a.id).find(x => x.id === key);
+  if (!s || !(s.choices || []).some(c => c.id === val)) return { ok: false, error: "Unbekannte Einstellung." };
+  setAppCfg(a.id, { options: Object.assign({}, appCfg(a.id).options, { [key]: val }) });
+  return { ok: true, options: appOptions(a.id) };
+});
 ipcMain.on("app:openSettings", e => { const a = appOf(e.sender); if (a) showHub({ view: "app", id: a.id, tab: "settings" }); });
 ipcMain.handle("hub:setDesign", (e, id, design) => { setAppCfg(id, { design: design === "modern" ? "modern" : "classic" }); return { ok: true }; });
 ipcMain.handle("hub:setPassword", (e, id, oldPw, newPw) => {
@@ -505,6 +513,162 @@ ipcMain.handle("fs:mkdir", fsCall(async (e, parts) => { await fsp.mkdir(inRoot(e
 ipcMain.handle("fs:remove", fsCall(async (e, parts) => { if (!parts.length) throw new Error("Der Ordner selbst kann nicht gelöscht werden."); await fsp.rm(inRoot(e, parts), { recursive: true, force: false }); return true; }));
 ipcMain.handle("fs:move", fsCall(async (e, from, to) => { if (!from.length || !to.length) throw new Error("Ungültiger Pfad."); await fsp.rename(inRoot(e, from), inRoot(e, to)); return true; }));
 ipcMain.handle("fs:reveal", fsCall(async (e, parts) => { shell.showItemInFolder(inRoot(e, parts)); return true; }));
+
+/* ---------- Browser-Apps (ab 2.8.0, für Librario) ----------
+   Eine App mit "browser": true im Katalog darf Webseiten in <webview> zeigen. Die Seiten laufen ohne Zugriff auf den HUB
+   (kein preload, Sandbox, eigene Sitzung je App). Neue Fenster aus einer Seite werden Tabs der App, Tastenkürzel
+   gehen an die App. Downloads landen zuerst in einem Zwischenordner; die App sagt, wohin sie sollen (Ordner der App,
+   eigener Ort per Dialog oder Downloads), der HUB verschiebt die Datei dann dorthin, auch wenn sie noch lädt. */
+const webSessions = new Set();
+const dls = new Map();   // Download-ID → { id, item, host, app, tmp, target, state, … }
+const isWebUrl = u => /^(https?:|about:blank$|data:)/i.test(String(u || ""));
+const dlTmpDir = id => path.join(app.getPath("userData"), "web-downloads", id);
+const cleanName = n => (String(n || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 180)) || "download";
+function uniquePath(full) {
+  if (!fs.existsSync(full)) return full;
+  const dir = path.dirname(full), ext = path.extname(full), base = path.basename(full, ext);
+  for (let i = 2; i < 10000; i++) { const p = path.join(dir, base + " (" + i + ")" + ext); if (!fs.existsSync(p)) return p; }
+  return path.join(dir, base + " " + Date.now() + ext);
+}
+function dlInfo(d) {
+  const root = rootPath(d.app), saved = d.saved || null;
+  let parts = null;
+  if (saved && root) { const rel = path.relative(root, saved); if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) parts = rel.split(path.sep); }
+  return { id: d.id, name: d.name, url: d.url, mime: d.mime, total: d.total, received: d.received, state: d.state, paused: d.paused,
+    target: d.target ? { path: d.target, name: path.basename(d.target) } : null, saved, parts, error: d.error || null, started: d.started };
+}
+function dlSend(d) { if (d.host && !d.host.isDestroyed()) d.host.send("web:dl", dlInfo(d)); }
+async function dlFinish(d) {
+  if (d.state !== "done" || !d.target || d.saved) return;
+  try {
+    await fsp.mkdir(path.dirname(d.target), { recursive: true });
+    const to = uniquePath(d.target);
+    try { await fsp.rename(d.tmp, to); } catch (er) { await fsp.copyFile(d.tmp, to); await fsp.unlink(d.tmp).catch(() => {}); }   // anderes Laufwerk
+    d.saved = to;
+  } catch (er) { d.error = "Speichern fehlgeschlagen: " + er.message; }
+  dlSend(d);
+}
+function webSession(a) {
+  const s = session.fromPartition("persist:web-" + a.id);
+  if (webSessions.has(s)) return s;
+  webSessions.add(s);
+  // wie ein normaler Chrome: ohne „Electron“ und Programmname im User-Agent (sonst sperren manche Seiten, z. B. Anmeldungen)
+  s.setUserAgent(s.getUserAgent().replace(/\s(Electron|hub-launcher|HUB)\/\S+/g, ""));
+  const allow = new Set(["fullscreen", "clipboard-sanitized-write", "pointerLock", "notifications"]);
+  s.setPermissionRequestHandler((wc, perm, cb) => cb(allow.has(perm)));
+  s.setPermissionCheckHandler((wc, perm) => allow.has(perm));
+  // alte Reste im Zwischenordner (abgebrochene Downloads früherer Sitzungen) entfernen
+  fsp.rm(dlTmpDir(a.id), { recursive: true, force: true }).catch(() => {});
+  s.on("will-download", (e, item, wc) => {
+    const host = wc && wc.hostWebContents ? wc.hostWebContents : wc;
+    const id = crypto.randomBytes(8).toString("hex");
+    fs.mkdirSync(dlTmpDir(a.id), { recursive: true });
+    const d = { id, item, host, app: a.id, tmp: path.join(dlTmpDir(a.id), id + ".part"), target: null, saved: null, name: cleanName(item.getFilename()),
+      url: item.getURL(), mime: item.getMimeType(), total: item.getTotalBytes(), received: 0, state: "progressing", paused: false, started: Date.now() };
+    item.setSavePath(d.tmp);
+    dls.set(id, d);
+    let last = 0;
+    item.on("updated", (ev, st) => {
+      d.received = item.getReceivedBytes(); d.total = item.getTotalBytes(); d.paused = item.isPaused();
+      if (st === "interrupted") d.state = "interrupted";
+      else d.state = "progressing";
+      if (Date.now() - last > 250) { last = Date.now(); dlSend(d); }
+    });
+    item.once("done", (ev, st) => {
+      d.item = null; d.received = item.getReceivedBytes();
+      d.state = st === "completed" ? "done" : st === "cancelled" ? "cancelled" : "failed";
+      if (d.state !== "done") fsp.unlink(d.tmp).catch(() => {});
+      dlSend(d);
+      dlFinish(d);
+    });
+    dlSend(d);
+  });
+  return s;
+}
+const webApp = e => { const a = appOf(e.sender); return a && a.browser ? a : null; };
+function webHost(win, a) {
+  webSession(a);
+  const hostWc = win.webContents;
+  hostWc.on("will-attach-webview", (e, prefs, params) => {
+    // Seiten bekommen keinerlei Zugriff auf den HUB
+    delete prefs.preload; delete prefs.preloadURL;
+    Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, spellcheck: true });
+    prefs.partition = params.partition = "persist:web-" + a.id;
+    if (params.src && !isWebUrl(params.src)) e.preventDefault();
+  });
+  hostWc.on("did-attach-webview", (e, guest) => {
+    guest.setWindowOpenHandler(({ url, disposition }) => {
+      if (isWebUrl(url) && !hostWc.isDestroyed()) hostWc.send("web:open", { url, disposition, from: guest.id });
+      return { action: "deny" };
+    });
+    guest.on("will-navigate", (ev, url) => { if (/^(mailto|tel|callto|sms):/i.test(url)) { ev.preventDefault(); shell.openExternal(url); } });
+    // Tastenkürzel des Browsers auch, wenn die Webseite den Fokus hat
+    guest.on("before-input-event", (ev, input) => {
+      if (input.type !== "keyDown") return;
+      const k = input.key, c = input.control || input.meta;
+      const hit = (c && /^(t|w|l|n|r|f|d|j|h|k|p|o|s|e|Tab|PageUp|PageDown|\+|-|=|0|[1-9])$/i.test(k)) || (input.alt && !c && /^(ArrowLeft|ArrowRight|Home|d)$/.test(k))
+        || /^(F5|F6|F11|F12|BrowserBack|BrowserForward)$/.test(k) || (k === "Escape" && !c && !input.alt);
+      if (!hit) return;
+      if (k !== "Escape") ev.preventDefault();
+      if (!hostWc.isDestroyed()) hostWc.send("web:key", { key: k, code: input.code, ctrl: !!c, shift: !!input.shift, alt: !!input.alt, from: guest.id });
+    });
+  });
+  win.on("closed", () => {
+    // Downloads ohne Ziel abbrechen (die Datei läge sonst nur im Zwischenordner)
+    for (const d of dls.values()) if (d.host === hostWc) { if (!d.target && d.item) d.item.cancel(); if (!d.target) fsp.unlink(d.tmp).catch(() => {}); d.host = null; }
+  });
+}
+// Links aus anderen Apps im Browser des HUB öffnen (Einstellung der Browser-App „links“), sonst im normalen Browser
+function openWeb(url, from) {
+  const b = APPS.find(x => x.browser && (!from || x.id !== from.id) && inst2(x.id) && appOptions(x.id).links !== "extern");
+  if (!b) return shell.openExternal(url);
+  const r = busDeliver(null, b.id, { topic: "web/open", data: { url, from: from ? from.name : "" }, from: from ? from.id : "hub", fromName: from ? from.name : "HUB" }, { launch: true, focus: true });
+  if (!r.ok) shell.openExternal(url);
+}
+const dlOf = (e, id) => { const d = dls.get(String(id)); if (!d || !webApp(e) || d.app !== webApp(e).id) throw new Error("Download nicht gefunden."); return d; };
+ipcMain.handle("web:downloads", fsCall(e => { const a = webApp(e); return a ? [...dls.values()].filter(d => d.app === a.id).map(dlInfo) : []; }));
+// Ziel festlegen: { parts: [Ordner …], name } im Ordner der App, { pick: true, name } mit Dialog, { downloads: true, name } in „Downloads“
+ipcMain.handle("web:save", fsCall(async (e, id, where) => {
+  const d = dlOf(e, id), w = where || {};
+  if (d.saved) throw new Error("Die Datei ist schon gespeichert.");
+  const name = cleanName(w.name || d.name);
+  let target;
+  if (w.pick) {
+    const win = BrowserWindow.fromWebContents(e.sender), root = rootPath(d.app);
+    const r = await dialog.showSaveDialog(win, { title: "Download speichern unter", defaultPath: path.join(w.dir || root || app.getPath("downloads"), name), buttonLabel: "Speichern" });
+    if (r.canceled || !r.filePath) return null;
+    target = r.filePath;
+    if (fs.existsSync(target)) await fsp.unlink(target).catch(() => {});   // Überschreiben hat der Dialog schon bestätigt
+  } else if (w.downloads) target = uniquePath(path.join(app.getPath("downloads"), name));
+  else target = uniquePath(inRoot(e, [...(Array.isArray(w.parts) ? w.parts : []), name]));
+  d.target = target; d.error = null;
+  dlSend(d);
+  await dlFinish(d);
+  return dlInfo(d);
+}));
+ipcMain.handle("web:dl", fsCall(async (e, id, act) => {
+  const d = dlOf(e, id), it = d.item;
+  if (act === "cancel") { if (it) it.cancel(); else if (!d.saved) { d.state = "cancelled"; fsp.unlink(d.tmp).catch(() => {}); dlSend(d); } }
+  else if (act === "pause") { if (it && !it.isPaused()) it.pause(); d.paused = true; dlSend(d); }
+  else if (act === "resume") { if (it && it.canResume()) it.resume(); d.paused = false; dlSend(d); }
+  else if (act === "open") { if (!d.saved) throw new Error("Die Datei ist noch nicht gespeichert."); const er = await shell.openPath(d.saved); if (er) throw new Error(er); }
+  else if (act === "reveal") { if (!d.saved) throw new Error("Die Datei ist noch nicht gespeichert."); shell.showItemInFolder(d.saved); }
+  else if (act === "forget") { if (it) throw new Error("Der Download läuft noch."); if (!d.saved && !d.target) fsp.unlink(d.tmp).catch(() => {}); dls.delete(d.id); }
+  else throw new Error("Unbekannte Aktion.");
+  return true;
+}));
+ipcMain.handle("web:folders", fsCall(e => ({ downloads: app.getPath("downloads"), root: (webApp(e) && rootPath(webApp(e).id)) || null })));
+// Browserdaten löschen: what = ["cache", "cookies", "storage"]
+ipcMain.handle("web:clear", fsCall(async (e, what) => {
+  const a = webApp(e); if (!a) throw new Error("Keine Browser-App.");
+  const s = webSession(a), w = Array.isArray(what) ? what : [];
+  if (w.includes("cache")) await s.clearCache();
+  const st = [];
+  if (w.includes("cookies")) st.push("cookies");
+  if (w.includes("storage")) st.push("localstorage", "indexdb", "websql", "serviceworkers", "cachestorage", "filesystem", "shadercache");
+  if (st.length) await s.clearStorageData({ storages: st });
+  return true;
+}));
 
 /* ---------- Zwischen Apps wechseln (App-Umschalter in den App-Fenstern) ---------- */
 ipcMain.on("nav:list", e => {
@@ -581,8 +745,10 @@ function createAppWindow(a, onReady) {
   const win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width || 1400, height: st.height || 900, minWidth: 640, minHeight: 480,
     title: a.name, icon: appIcon(a), backgroundColor: "#eef1f5", show: false, autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true, additionalArguments: ["--hub-app=" + a.id] }
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true, additionalArguments: ["--hub-app=" + a.id],
+      webviewTag: !!a.browser }
   });
+  if (a.browser) webHost(win, a);
   const wcId = win.webContents.id;
   wcApp.set(wcId, a.id);
   // erst zeigen, wenn der Startbildschirm fertig ist (maximize() würde das Fenster sofort zeigen)
@@ -604,10 +770,11 @@ function createAppWindow(a, onReady) {
     const r = runs.get(a.id); if (r) r.ready = false;
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:|^mailto:/i.test(url)) { shell.openExternal(url); return { action: "deny" }; }
+    if (/^https?:/i.test(url)) { openWeb(url, a); return { action: "deny" }; }
+    if (/^mailto:/i.test(url)) { shell.openExternal(url); return { action: "deny" }; }
     return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: appIcon(a) } };
   });
-  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) openWeb(url, a); } });
   // F10/F11 gehören im AVR-Simulator zum Schrittbetrieb (wie Microchip Studio)
   win.webContents.on("before-input-event", (e, input) => {
     if (input.type === "keyDown" && (input.key === "F10" || input.key === "F11") && !input.control && !input.alt && !input.meta) {

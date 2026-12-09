@@ -169,7 +169,7 @@ Codia nutzt das für Einsteiger-/Programmierer-Version und hell/dunkel.
 
 ## Arduino für Apps (ab 2.6.0)
 
-`window.hubArduino` aus `preload.js`, umgesetzt in `main.js` („Arduino für Apps“) und `lib/arduino.js`. Assemblix nutzt das für Scan, Hochladen und den seriellen Monitor. Alle Aufrufe geben `{ ok, v }` oder `{ ok: false, error }` zurück.
+`window.hubArduino` aus `preload.js`, umgesetzt in `main.js` („Arduino für Apps“) und `lib/arduino.js`. Assemblix nutzt das für Scan, Hochladen und den seriellen Monitor. `ports`, `check`, `flash`, `tool` und `serialOpen` geben den Wert direkt zurück und werfen bei einem Fehler (das `{ ok, v }` aus `main.js` packt `preload.js` schon aus).
 
 | Aufruf | Zweck |
 |---|---|

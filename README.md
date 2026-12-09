@@ -232,3 +232,14 @@ Downloads laden zuerst in einen Zwischenordner (`userData/web-downloads`), der H
 **Passwörter (ab 2.9.0):** `window.hubPass` verbindet Browser-Apps mit [KeePassXC](https://keepassxc.org) (Open Source). Der HUB speichert keine Passwörter: `lib/keepassxc.js` startet `keepassxc-proxy` und spricht das Protokoll von keepassxc-browser (NaCl box über `tweetnacl`). Gespeichert wird nur die Verbindung je Datenbank (id und öffentlicher Erkennungsschlüssel) in `userData/keepassxc.json`, mit Electron `safeStorage` verschlüsselt. Aufrufe: `status`, `associate`, `logins(url)`, `save({url, login, password, uuid?})`, `generate`, `totp(uuid)`, `locate` (keepassxc-proxy selbst wählen), `onState`.
 
 **„Im Internet suchen“ (ab 2.9.0):** `preload.js` zeigt in allen Apps unter markiertem Text einen Knopf, wenn eine Browser-App installiert ist und deren Einstellung `markieren` nicht `aus` ist. Ein Klick schickt `web/search` `{ q }` an die Browser-App (ohne Browser-App: DuckDuckGo im normalen Browser).
+
+## Librario daneben (ab 2.10.0)
+
+Wie eine PDF oder Mitschrift daneben lässt sich Librario in jeder anderen App als Spalte rechts öffnen: Knopf neben dem App-Umschalter, `Strg+Umschalt+L` oder (Skriva, Codia) über die eigene Daneben-Auswahl. Der HUB legt dafür eine `WebContentsView` mit Librario (`index.html?side=<App>`) über den rechten Rand und lässt die App zusammenrücken (`body` wird schmaler, `innerWidth` passt sich an). „Im Internet suchen“ und Links aus der App landen dann in der Spalte statt im eigenen Librario-Fenster.
+
+| Schnittstelle | Zweck |
+|---|---|
+| `hubSide.info()` | `{ can, name, open, w }`: gibt es eine Browser-App, ist sie daneben offen |
+| `hubSide.open(url?)` / `toggle()` / `close()` | Spalte öffnen, umschalten, schließen |
+| Ereignis `hub-side` (`detail` `"open"`/`"closed"`) | Eine eigene Daneben-Spalte der App blendet sich solange aus und kommt beim Schließen zurück |
+| in Librario: `hubSide.host`, `width(screenX, fertig)`, `popout(url)` | Spalte erkennen, Breite ziehen, in eigenem Fenster weiter |

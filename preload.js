@@ -150,11 +150,41 @@ contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),
   open: id => ipcRenderer.send("nav:open", String(id))
 });
+/* Librario daneben (ab 2.10.0): Browser-App als Spalte rechts im Fenster jeder anderen App.
+   Die App selbst rückt zusammen (siehe side:layout unten) und bekommt das Ereignis „hub-side“ (detail "open"/"closed"),
+   damit sie eine eigene Daneben-Spalte solange ausblenden kann. */
+const sideHost = (process.argv.find(a => a.startsWith("--hub-side=")) || "").slice(11);
+contextBridge.exposeInMainWorld("hubSide", {
+  host: sideHost || null,                       // in Librario daneben: ID der App, in der es steckt
+  info: () => { try { return ipcRenderer.sendSync("side:info"); } catch (e) { return { can: false, open: false }; } },
+  toggle: () => ipcRenderer.invoke("side:toggle", {}),
+  open: url => ipcRenderer.invoke("side:toggle", { open: true, url: typeof url === "string" ? url : undefined }),
+  close: () => sideHost ? ipcRenderer.send("side:close") : ipcRenderer.invoke("side:toggle", { open: false }),
+  width: (screenX, done) => ipcRenderer.send("side:width", Number(screenX), !!done),
+  popout: url => ipcRenderer.send("side:popout", typeof url === "string" ? url : ""),
+  onChange: fn => { const h = (e, st) => fn({ open: !!st.open, name: String(st.name || "") }); ipcRenderer.on("side:layout", h); return () => ipcRenderer.removeListener("side:layout", h); }
+});
+let sideOpenNow = false;
+ipcRenderer.on("side:layout", (e, st) => {
+  const w = st.open ? Math.round(st.w / (webFrame.getZoomFactor() || 1)) : 0;
+  let el = document.getElementById("__hub-side-css");
+  if (w) {
+    if (!el) { el = document.createElement("style"); el.id = "__hub-side-css"; document.documentElement.appendChild(el); }
+    // die ganze Seite wird schmaler; transform macht body zum Bezugsrahmen auch für position: fixed (Menüs, Dialoge)
+    el.textContent = "html { overflow: hidden !important; } body { position: fixed !important; left: 0 !important; top: 0 !important; bottom: 0 !important; right: " + w + "px !important;" +
+      " width: auto !important; height: auto !important; min-width: 0 !important; max-width: none !important; margin: 0 !important; transform: translateZ(0); }";
+  } else if (el) el.remove();
+  webFrame.executeJavaScript("window.__hubSideW = " + w + ";");
+  document.documentElement.classList.toggle("hub-side-open", !!w);
+  if (sideOpenNow !== !!st.open) { sideOpenNow = !!st.open; window.dispatchEvent(new CustomEvent("hub-side", { detail: sideOpenNow ? "open" : "closed" })); }
+  window.dispatchEvent(new Event("resize"));
+});
 const SWITCHER_CSS = `
 :host { display: inline-flex; position: relative; vertical-align: middle; font: 13.5px "Segoe UI", system-ui, -apple-system, sans-serif; }
 button { font: inherit; cursor: pointer; }
 .btn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 9px; background: transparent; color: inherit; padding: 0; position: relative; }
 .btn:hover, .btn.open { background: rgba(120, 130, 160, .16); }
+.btn.web { margin-left: 2px; } .btn.web.on { background: rgba(14, 165, 233, .16); color: #0284c7; } .btn[hidden] { display: none; }
 .btn svg { width: 18px; height: 18px; opacity: .8; }
 .btn .dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 2px #fff; }
 .pop { position: absolute; top: calc(100% + 8px); left: 0; z-index: 2147483000; width: 270px; padding: 6px; background: #fff; color: #1d2433; border-radius: 14px;
@@ -181,6 +211,18 @@ function mountSwitcher() {
   root.innerHTML = '<style>' + SWITCHER_CSS + '</style><button class="btn" title="Zu einer anderen App wechseln" aria-haspopup="true">' +
     '<svg viewBox="0 0 18 18" fill="currentColor"><rect x="1" y="1" width="6.5" height="6.5" rx="2"/><rect x="10.5" y="1" width="6.5" height="6.5" rx="2"/><rect x="1" y="10.5" width="6.5" height="6.5" rx="2"/><rect x="10.5" y="10.5" width="6.5" height="6.5" rx="2"/></svg></button>';
   const btn = root.querySelector(".btn");
+  // Librario daneben öffnen/schließen (ab 2.10.0)
+  const web = document.createElement("button");
+  web.className = "btn web"; web.hidden = true;
+  web.innerHTML = '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="15" height="13" rx="2.5"/><path d="M10.5 2.5v13"/><circle cx="13.5" cy="7" r=".9" fill="currentColor" stroke="none"/><path d="M12 10h3M12 12h3"/></svg>';
+  root.appendChild(web);
+  const webSync = () => { let i = { can: false, open: false }; try { i = ipcRenderer.sendSync("side:info"); } catch (e) {} web.hidden = !i.can; web.classList.toggle("on", !!i.open);
+    web.title = (i.open ? i.name + " daneben schließen" : (i.name || "Librario") + " daneben öffnen") + " (Strg+Umschalt+L)"; };
+  web.onclick = e => { e.stopPropagation(); ipcRenderer.invoke("side:toggle", {}).then(r => { if (r && r.error) alertBox(r.error); webSync(); }); };
+  const alertBox = m => { try { ipcRenderer.sendSync("alert", m); } catch (e) {} };
+  ipcRenderer.on("side:layout", webSync);
+  ipcRenderer.on("nav:changed", webSync);
+  webSync();
   let pop = null;
   const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const close = () => { if (pop) { pop.remove(); pop = null; btn.classList.remove("open"); } };
@@ -289,4 +331,7 @@ webFrame.executeJavaScript(`(() => {
   window.confirm = m => window.mitschriftenNative.confirm(m);
   window.print = () => { window.dispatchEvent(new Event("beforeprint")); window.mitschriftenNative.printPdf(document.title).finally(() => window.dispatchEvent(new Event("afterprint"))); };
   window.__desktop = true;
+  // Librario daneben: innerWidth ist nur der Teil, der der App bleibt (Menüs und Hinweise rechnen damit)
+  const iw = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  if (iw && iw.get && iw.configurable) Object.defineProperty(window, "innerWidth", { configurable: true, enumerable: true, get() { return iw.get.call(window) - (window.__hubSideW || 0); } });
 })();`);

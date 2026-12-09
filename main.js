@@ -5,7 +5,7 @@
 "use strict";
 // Selbst-Update, zweiter Teil: diese (neue) exe ersetzt die alte und startet sie, sonst nichts
 if (process.argv.some(a => a.startsWith("--finish-update="))) { require("./update-helper"); return; }
-const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents, Notification, safeStorage } = require("electron");
+const { app, BrowserWindow, protocol, net, session, shell, dialog, ipcMain, Menu, Tray, nativeImage, webContents, Notification, safeStorage, WebContentsView } = require("electron");
 const path = require("path"), fs = require("fs"), os = require("os");
 const { pathToFileURL } = require("url");
 const { spawn, execFile } = require("child_process");
@@ -587,9 +587,8 @@ function webSession(a) {
   return s;
 }
 const webApp = e => { const a = appOf(e.sender); return a && a.browser ? a : null; };
-function webHost(win, a) {
+function webHost(hostWc, a) {
   webSession(a);
-  const hostWc = win.webContents;
   hostWc.on("will-attach-webview", (e, prefs, params) => {
     // Seiten bekommen keinerlei Zugriff auf den HUB
     delete prefs.preload; delete prefs.preloadURL;
@@ -614,13 +613,15 @@ function webHost(win, a) {
       if (!hostWc.isDestroyed()) hostWc.send("web:key", { key: k, code: input.code, ctrl: !!c, shift: !!input.shift, alt: !!input.alt, from: guest.id });
     });
   });
-  win.on("closed", () => {
+  hostWc.once("destroyed", () => {
     // Downloads ohne Ziel abbrechen (die Datei läge sonst nur im Zwischenordner)
     for (const d of dls.values()) if (d.host === hostWc) { if (!d.target && d.item) d.item.cancel(); if (!d.target) fsp.unlink(d.tmp).catch(() => {}); d.host = null; }
   });
 }
 // Links aus anderen Apps im Browser des HUB öffnen (Einstellung der Browser-App „links“), sonst im normalen Browser
-function openWeb(url, from) {
+function openWeb(url, from, win) {
+  const sd = win && sides.get(win.id);
+  if (sd && appOptions(sd.app.id).links !== "extern") return sideSend(sd, { topic: "web/open", data: { url, from: from ? from.name : "" }, from: from ? from.id : "hub", fromName: from ? from.name : "HUB" });
   const b = APPS.find(x => x.browser && (!from || x.id !== from.id) && inst2(x.id) && appOptions(x.id).links !== "extern");
   if (!b) return shell.openExternal(url);
   const r = busDeliver(null, b.id, { topic: "web/open", data: { url, from: from ? from.name : "" }, from: from ? from.id : "hub", fromName: from ? from.name : "HUB" }, { launch: true, focus: true });
@@ -704,6 +705,8 @@ ipcMain.on("web:search", (e, q) => {
   const a = appOf(e.sender), b = browserFor(a);
   if (!q) return;
   if (!b) return shell.openExternal("https://duckduckgo.com/?q=" + encodeURIComponent(q));
+  const sd = sideOf(e.sender);
+  if (sd) return sideSend(sd, { topic: "web/search", data: { q, from: a ? a.name : "" }, from: a ? a.id : "hub", fromName: a ? a.name : "HUB" });
   const r = busDeliver(null, b.id, { topic: "web/search", data: { q, from: a ? a.name : "" }, from: a ? a.id : "hub", fromName: a ? a.name : "HUB" }, { launch: true, focus: true });
   if (!r.ok) shell.openExternal("https://duckduckgo.com/?q=" + encodeURIComponent(q));
 });
@@ -715,7 +718,7 @@ function keepass() {
   const { KeePassXC, candidates } = require("./lib/keepassxc");
   const protect = safeStorage.isEncryptionAvailable() ? { enc: s => safeStorage.encryptString(s), dec: b => safeStorage.decryptString(b) } : null;
   kpx = new KeePassXC({ store: path.join(app.getPath("userData"), "keepassxc.json"), protect, candidates });
-  kpx.on("state", s => { for (const r of runs.values()) if (r.app.browser && !r.win.isDestroyed()) r.win.webContents.send("pass:state", s); });
+  kpx.on("state", s => { for (const r of runs.values()) if (r.app.browser && !r.win.isDestroyed()) r.win.webContents.send("pass:state", s); for (const sd of sides.values()) if (!sd.view.webContents.isDestroyed()) sd.view.webContents.send("pass:state", s); });
   return kpx;
 }
 const passCall = fn => fsCall(async (e, ...a) => { if (!webApp(e)) throw new Error("Keine Browser-App."); try { return await fn(e, ...a); } catch (er) { if (er.code) er.message = er.code + "|" + er.message; throw er; } });
@@ -734,6 +737,105 @@ ipcMain.handle("pass:locate", passCall(async e => {
   keepass().setProxy(r.filePaths[0]);
   return keepass().status();
 }));
+
+/* ---------- Librario daneben (ab 2.10.0) ----------
+   Wie eine PDF oder Mitschrift daneben: Die Browser-App läuft als Spalte rechts im Fenster jeder anderen App.
+   Die App rückt dafür zusammen (preload.js), eine eigene Daneben-Spalte der App weicht und kommt beim Schließen zurück. */
+const sides = new Map();   // Fenster-ID → { win, host, app, view, w, ready, queue }
+const sideOf = wc => { if (!wc) return null; for (const sd of sides.values()) if (sd.wcId === wc.id || !sd.win.isDestroyed() && sd.win.webContents.id === wc.id) return sd; return null; };
+const sideKey = i => i.type === "keyDown" && (i.control || i.meta) && i.shift && !i.alt && /^l$/i.test(i.key);
+function sideSend(sd, msg) {
+  if (sd.view.webContents.isDestroyed()) return;
+  if (sd.ready) sd.view.webContents.send("bus:msg", msg); else sd.queue.push(msg);
+  if (!sd.win.isDestroyed()) { focusWin(sd.win); sd.view.webContents.focus(); }
+}
+function sideLayout(sd) {
+  if (sd.win.isDestroyed()) return;
+  const [cw, ch] = sd.win.getContentSize();
+  const w = Math.round(Math.max(300, Math.min(sd.w, cw - 380)));
+  sd.cur = w;
+  sd.view.setBounds({ x: cw - w, y: 0, width: w, height: ch });
+  sd.win.webContents.send("side:layout", { open: true, w, name: sd.app.name });
+}
+function sideClose(win) {
+  const sd = sides.get(win.id);
+  if (!sd) return;
+  sides.delete(win.id);
+  wcApp.delete(sd.wcId);
+  if (!win.isDestroyed()) {
+    try { win.contentView.removeChildView(sd.view); } catch (er) {}
+    win.webContents.send("side:layout", { open: false, w: 0, name: sd.app.name });
+    win.webContents.focus();
+  }
+  if (!sd.view.webContents.isDestroyed()) sd.view.webContents.close();
+}
+function sideOpen(win, host, first) {
+  const b = browserFor(host);
+  if (!b) return { ok: false, error: "Dafür muss Librario im HUB installiert sein." };
+  const st = inst(b.id).state();
+  if (!st) { showHub({ view: "app", id: b.id }); return { ok: false, error: b.name + " ist noch nicht installiert." }; }
+  if (appCfg(b.id).pw) { showHub({ view: "app", id: b.id, lock: true }); return { ok: false, error: b.name + " ist mit einem Passwort geschützt. Öffne es zuerst im HUB." }; }
+  if (!inst(b.id).verify(st).ok) { showHub({ view: "app", id: b.id }); return { ok: false, error: "Die Installation von " + b.name + " ist unvollständig. Bitte im HUB „Reparieren“ wählen." }; }
+  const view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true,
+    additionalArguments: ["--hub-app=" + b.id, "--hub-side=" + host.id], webviewTag: true } });
+  const wc = view.webContents;
+  const sd = { win, host, app: b, view, wcId: wc.id, w: +cfg().sideW || 520, ready: false, queue: first ? [first] : [] };
+  sides.set(win.id, sd);
+  wcApp.set(wc.id, b.id);
+  webHost(wc, b);
+  view.setBackgroundColor("#ffffff");
+  win.contentView.addChildView(view);
+  sideLayout(sd);
+  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) wc.send("web:open", { url }); else if (/^mailto:/i.test(url)) shell.openExternal(url); return { action: "deny" }; });
+  wc.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) e.preventDefault(); });
+  wc.on("before-input-event", (e, input) => { if (sideKey(input)) { e.preventDefault(); sideClose(win); } });
+  wc.on("did-finish-load", () => { sd.ready = true; sd.queue.splice(0).forEach(m => wc.send("bus:msg", m)); });
+  wc.on("render-process-gone", () => sideClose(win));
+  wc.loadURL("app://" + hostOf(b) + "/index.html?side=" + encodeURIComponent(host.name));
+  wc.focus();
+  return { ok: true, open: true };
+}
+function sideToggle(win, host, first) {
+  if (sides.has(win.id)) { sideClose(win); return { ok: true, open: false }; }
+  return sideOpen(win, host, first);
+}
+function sideWire(win) {
+  const lay = () => { const sd = sides.get(win.id); if (sd) sideLayout(sd); };
+  win.on("resize", lay); win.on("maximize", lay); win.on("unmaximize", lay); win.on("enter-full-screen", lay); win.on("leave-full-screen", lay);
+  win.on("closed", () => { const sd = sides.get(win.id); if (sd) { sides.delete(win.id); wcApp.delete(sd.wcId); if (!sd.view.webContents.isDestroyed()) sd.view.webContents.close(); } });
+}
+// aus der App: öffnen/schließen/Zustand
+ipcMain.handle("side:toggle", (e, o) => {
+  const win = BrowserWindow.fromWebContents(e.sender), a = appOf(e.sender);
+  if (!win || !a || a.browser || win.webContents.id !== e.sender.id) return { ok: false };
+  const want = o && typeof o.open === "boolean" ? o.open : !sides.has(win.id);
+  if (!want) { sideClose(win); return { ok: true, open: false }; }
+  if (sides.has(win.id)) { const sd = sides.get(win.id); sd.view.webContents.focus(); return { ok: true, open: true }; }
+  const url = o && typeof o.url === "string" && /^https?:\/\//i.test(o.url) ? o.url : null;
+  return sideOpen(win, a, url ? { topic: "web/open", data: { url, from: a.name }, from: a.id, fromName: a.name } : null);
+});
+ipcMain.on("side:info", e => {
+  const win = BrowserWindow.fromWebContents(e.sender), a = appOf(e.sender), sd = win && win.webContents.id === e.sender.id ? sides.get(win.id) : null;
+  const b = a && !a.browser ? browserFor(a) : null;
+  e.returnValue = { can: !!b, name: b ? b.name : "", open: !!sd && sd.wcId !== e.sender.id, w: sd ? sd.cur : 0 };
+});
+// aus Librario daneben: schließen, Breite, in eigenem Fenster weiter
+const sideSelf = e => { const sd = sideOf(e.sender); return sd && sd.wcId === e.sender.id ? sd : null; };
+ipcMain.on("side:close", e => { const sd = sideSelf(e); if (sd) sideClose(sd.win); });
+ipcMain.on("side:width", (e, screenX, done) => {
+  const sd = sideSelf(e); if (!sd || sd.win.isDestroyed()) return;
+  const b = sd.win.getContentBounds();
+  sd.w = Math.max(300, Math.min(b.width - 380, b.x + b.width - Number(screenX)));
+  sideLayout(sd);
+  if (done) setCfg({ sideW: Math.round(sd.w) });
+});
+ipcMain.on("side:popout", (e, url) => {
+  const sd = sideSelf(e); if (!sd) return;
+  const b = sd.app, win = sd.win;
+  sideClose(win);
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) busDeliver(null, b.id, { topic: "web/open", data: { url, from: sd.host.name }, from: sd.host.id, fromName: sd.host.name }, { launch: true, focus: true });
+  else trayOpen(b.id);
+});
 
 /* ---------- Zwischen Apps wechseln (App-Umschalter in den App-Fenstern) ---------- */
 ipcMain.on("nav:list", e => {
@@ -813,7 +915,8 @@ function createAppWindow(a, onReady) {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true, additionalArguments: ["--hub-app=" + a.id],
       webviewTag: !!a.browser }
   });
-  if (a.browser) webHost(win, a);
+  if (a.browser) webHost(win.webContents, a);
+  else sideWire(win);
   const wcId = win.webContents.id;
   wcApp.set(wcId, a.id);
   // erst zeigen, wenn der Startbildschirm fertig ist (maximize() würde das Fenster sofort zeigen)
@@ -835,13 +938,14 @@ function createAppWindow(a, onReady) {
     const r = runs.get(a.id); if (r) r.ready = false;
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) { openWeb(url, a); return { action: "deny" }; }
+    if (/^https?:/i.test(url)) { openWeb(url, a, win); return { action: "deny" }; }
     if (/^mailto:/i.test(url)) { shell.openExternal(url); return { action: "deny" }; }
     return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: appIcon(a) } };
   });
-  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) openWeb(url, a); } });
+  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); if (/^https?:/i.test(url)) openWeb(url, a, win); } });
   // F10/F11 gehören im AVR-Simulator zum Schrittbetrieb (wie Microchip Studio)
   win.webContents.on("before-input-event", (e, input) => {
+    if (sideKey(input)) { e.preventDefault(); if (!a.browser) sideToggle(win, a); return; }
     if (input.type === "keyDown" && (input.key === "F10" || input.key === "F11") && !input.control && !input.alt && !input.meta) {
       e.preventDefault();
       win.webContents.send("fkey", input.key + "|" + (input.shift ? 1 : 0));

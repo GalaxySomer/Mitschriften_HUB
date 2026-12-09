@@ -214,6 +214,7 @@ function mountSwitcher() {
    Nur, wenn eine Browser-App installiert ist und ihre Einstellung „markieren“ an ist. */
 const SEARCH_CSS = `
 :host { all: initial; position: fixed; z-index: 2147483600; font: 600 12.5px "Segoe UI", system-ui, -apple-system, sans-serif; }
+:host([hidden]) { display: none !important; }   /* „all: initial“ hebt sonst das hidden-Attribut auf, der Knopf bliebe sichtbar */
 button { display: inline-flex; align-items: center; gap: 6px; border: 0; cursor: pointer; padding: 6px 12px 6px 9px; border-radius: 99px; color: #fff; font: inherit; white-space: nowrap;
   background: linear-gradient(135deg, #0ea5e9, #a855f7); box-shadow: 0 6px 18px rgba(15, 23, 42, .25), 0 0 0 1px rgba(255, 255, 255, .25) inset; animation: in .12s ease-out; }
 button:hover { filter: brightness(1.08); }
@@ -223,13 +224,13 @@ svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width:
 function mountSearch() {
   if (document.getElementById("__hub-search")) return;
   const host = document.createElement("div");
-  host.id = "__hub-search"; host.hidden = true;
+  host.id = "__hub-search"; host.hidden = true; host.style.display = "none";
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = "<style>" + SEARCH_CSS + '</style><button title="Markierten Text im Internet suchen"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Im Internet suchen</span></button>';
   document.documentElement.appendChild(host);
   const btn = root.querySelector("button");
   let text = "", timer = 0;
-  const hide = () => { host.hidden = true; text = ""; };
+  const hide = () => { host.hidden = true; host.style.display = "none"; text = ""; };
   // markierter Text und Stelle: normale Markierung oder Markierung in einem Eingabefeld
   const current = () => {
     const a = document.activeElement;
@@ -255,7 +256,7 @@ function mountSearch() {
     text = t;
     btn.querySelector("span").textContent = "Im Internet suchen";
     btn.title = "„" + (t.length > 60 ? t.slice(0, 58) + "…" : t) + "“ in " + info.name + " suchen";
-    host.hidden = false;
+    host.hidden = false; host.style.display = "";
     const w = host.offsetWidth || 150;
     host.style.left = Math.max(6, Math.min(innerWidth - w - 6, c.rect.left)) + "px";
     host.style.top = Math.max(6, Math.min(innerHeight - 40, c.rect.bottom + 8)) + "px";

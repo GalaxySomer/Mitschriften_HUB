@@ -251,6 +251,11 @@
   .pw-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   .pw-row input, .lock input { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 12px; font: inherit; min-width: 200px; }
   .pw-row input:focus, .lock input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,93,255,.15); }
+  .ai-card .pw-row select { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; font: inherit; background: var(--card); color: inherit; }
+  .ai-card .pw-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
+  .ai-card #aiKey { min-width: 300px; }
+  .ai-card .ai-msg { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+  .ai-card .ai-msg.ok { color: #16a34a; } .ai-card .ai-msg.err { color: var(--danger, #dc2626); }
   .msg { font-size: 12.5px; margin-top: 8px; }
   .msg.err { color: var(--err); } .msg.ok { color: var(--ok); }
   .switch { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; }
@@ -302,6 +307,20 @@
       <label class="pref"><input type="checkbox" data-pref="hideOnLaunch"><span><b>Beim Starten einer App ausblenden</b><small>Der HUB macht Platz, sobald eine App geöffnet ist, und erscheint wieder mit einem Klick auf sein Symbol.</small></span></label>
       <label class="pref" id="prefAuto"><input type="checkbox" data-pref="autostart"><span><b>Mit Windows starten</b><small>Der HUB startet unauffällig im Infobereich und sucht nach Updates.</small></span></label>
       <label class="pref" id="prefLink"><input type="checkbox" data-pref="desktopLink"><span><b>Verknüpfung auf dem Desktop</b><small>Öffnet den HUB, auch wenn er schon im Hintergrund läuft. Bleibt nach Updates gültig.</small></span></label>
+    </div>
+    <h2 class="sec" id="aiSec">KI-Assistent</h2>
+    <div class="set-card ai-card" id="aiCard">
+      <h3>KI in den Apps</h3>
+      <p>Jede App hat das Feature „KI-Assistent“, das du freiwillig installierst. Hier trägst du einmal Anbieter, Modell und API-Schlüssel ein, alle Apps benutzen sie dann. Was die KI sehen oder ändern darf, stellst du in jeder App im KI-Fenster ein. Der Schlüssel bleibt verschlüsselt auf diesem PC und geht nur an den Anbieter. Jede Anfrage kostet dort ein wenig Guthaben.</p>
+      <div class="pw-row">
+        <label>Anbieter <select id="aiProv"></select></label>
+        <label>Modell <input id="aiModel" list="aiModels" spellcheck="false"><datalist id="aiModels"></datalist></label>
+      </div>
+      <div class="pw-row">
+        <label>API-Schlüssel <input type="password" id="aiKey" autocomplete="off" spellcheck="false"></label>
+        <button class="btn primary" id="aiSave">Speichern</button><button class="btn" id="aiTest">Testen</button><button class="btn ghost" id="aiDel">Schlüssel löschen</button>
+      </div>
+      <div class="ai-msg" id="aiMsg"></div>
     </div>
   </section>
   <!-- App-Detail -->
@@ -579,7 +598,7 @@ async function act(k, id, el) {
   if (k === "selfcheck") return selfCheck();
   if (k === "selfnotes") return SELF && SELF.page && hub.openUrl(SELF.page);
   if (k === "selfupdate") return selfInstall();
-  if (k === "detail" || k === "install") { if (!sel[id] || !sel[id].size) sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id))); return go("app", id); }
+  if (k === "detail" || k === "install") { if (!sel[id] || !sel[id].size) sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).filter(f => !f.optional).map(f => f.id))); return go("app", id); }
   if (k === "focus") return hub.focus(id);
   if (k === "quit") { await hub.quitApp(id); return; }
   if (k === "open") {
@@ -590,7 +609,7 @@ async function act(k, id, el) {
     if (!r.ok) alert(r.error);
     return;
   }
-  if (k === "settings") { if (!sel[id] || !sel[id].size) sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id))); go("app", id); tab = "settings"; return render(); }
+  if (k === "settings") { if (!sel[id] || !sel[id].size) sel[id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).filter(f => !f.optional).map(f => f.id))); go("app", id); tab = "settings"; return render(); }
   if (k === "update") return run(id, "update", null, a.name + " wird aktualisiert");
   if (k === "repair") return run(id, R[id] && R[id].ok ? "update" : "features", a.installed.features, a.name + " wird repariert");
   if (k === "check") return check(id);
@@ -600,7 +619,7 @@ async function act(k, id, el) {
   if (k === "chooseDir") { const r = await hub.chooseDir(id); if (r.ok) { Object.assign(a, r.local); render(); } else if (r.error) alert(r.error); return; }
   if (k === "uninstall") {
     if (running(a)) { if (!confirm(a.name + " ist gerade geöffnet. Jetzt schließen und deinstallieren?")) return; await hub.quitApp(id); }
-    const r = await hub.uninstall(id); if (r.ok) { Object.assign(a, r.local); sel[id] = closeDeps(a, new Set(catalog(a).map(f => f.id))); if (view === "app") go("apps"); else render(); } }
+    const r = await hub.uninstall(id); if (r.ok) { Object.assign(a, r.local); sel[id] = closeDeps(a, new Set(catalog(a).filter(f => !f.optional).map(f => f.id))); if (view === "app") go("apps"); else render(); } }
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (b) return act(b.dataset.act, b.dataset.id, b);
@@ -820,13 +839,41 @@ hub.onPrefs(p => { PREFS = p; renderPrefs(); });
 $("prefsCard").addEventListener("change", async e => { const k = e.target.dataset.pref; if (!k) return; PREFS = await hub.setPrefs({ [k]: e.target.checked }); renderPrefs(); });
 // Sprung von außen (Infobereich, Skriva → Diaplot nicht installiert, Passwortabfrage)
 hub.onGoto(g => {
-  if (!g || !A(g.id)) return g && g.view ? go(g.view) : null;
+  if (!g || !A(g.id)) { if (g && g.view) { go(g.view); if (g.section && $(g.section + "Sec")) $(g.section + "Sec").scrollIntoView({ behavior: "smooth" }); } return; }
   const a = A(g.id);
-  if (!sel[a.id] || !sel[a.id].size) sel[a.id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).map(f => f.id)));
+  if (!sel[a.id] || !sel[a.id].size) sel[a.id] = closeDeps(a, new Set(a.installed ? a.installed.features : catalog(a).filter(f => !f.optional).map(f => f.id)));
   go("app", g.id);
   if (g.tab) { tab = g.tab; render(); }
   if (g.lock && a.installed) showLock(a);
 });
+
+/* ---------- KI-Assistent (ab 2.11.0): Anbieter, Modell und Schlüssel für alle Apps ---------- */
+let AI = null;
+function renderAi(msg, cls) {
+  if (!AI) return;
+  const p = AI.providers.find(x => x.id === AI.provider) || AI.providers[0];
+  $("aiProv").innerHTML = AI.providers.map(x => '<option value="' + esc(x.id) + '"' + (x.id === AI.provider ? " selected" : "") + ">" + esc(x.name) + "</option>").join("");
+  if (document.activeElement !== $("aiModel")) $("aiModel").value = p.model;
+  $("aiModels").innerHTML = p.models.map(m => '<option value="' + esc(m) + '">').join("");
+  $("aiKey").value = "";
+  $("aiKey").placeholder = p.hasKey ? "gespeichert (…" + p.keyEnd + ") – zum Ändern neu eingeben" : p.keyHint;
+  $("aiDel").hidden = !p.hasKey;
+  $("aiMsg").className = "ai-msg" + (cls ? " " + cls : "");
+  $("aiMsg").innerHTML = msg || (p.hasKey ? "Bereit: " + esc(p.name) + " mit " + esc(p.model) + "." : 'Noch kein Schlüssel. Du bekommst ihn <button class="link" data-act="aikey">hier</button>.');
+}
+$("aiProv").onchange = async () => { AI = await hub.setAi({ provider: $("aiProv").value }); renderAi(); };
+$("aiModel").onchange = async () => { AI = await hub.setAi({ model: $("aiModel").value }); renderAi(); };
+$("aiSave").onclick = async () => { const k = $("aiKey").value.trim(); AI = await hub.setAi({ model: $("aiModel").value, ...(k ? { key: k } : {}) }); renderAi(k ? "Gespeichert." : "", k ? "ok" : ""); };
+$("aiKey").addEventListener("keydown", e => { if (e.key === "Enter") $("aiSave").click(); });
+$("aiDel").onclick = async () => { AI = await hub.setAi({ key: "" }); renderAi("Schlüssel gelöscht."); };
+$("aiTest").onclick = async () => {
+  if ($("aiKey").value.trim()) await $("aiSave").onclick();
+  renderAi('<span class="spin"></span> wird getestet …');
+  const r = await hub.testAi();
+  renderAi(r.ok ? "Funktioniert: " + esc(r.model) + " antwortet." : esc(r.error), r.ok ? "ok" : "err");
+};
+$("aiCard").addEventListener("click", e => { const b = e.target.closest("[data-act=aikey]"); if (b) { const p = AI.providers.find(x => x.id === AI.provider); hub.openUrl(p.keyUrl); } });
+hub.ai().then(a => { AI = a; renderAi(); });
 
 (async () => {
   RUN = new Set(await hub.running());

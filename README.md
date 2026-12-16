@@ -243,3 +243,17 @@ Wie eine PDF oder Mitschrift daneben lässt sich Librario in jeder anderen App a
 | `hubSide.open(url?)` / `toggle()` / `close()` | Spalte öffnen, umschalten, schließen |
 | Ereignis `hub-side` (`detail` `"open"`/`"closed"`) | Eine eigene Daneben-Spalte der App blendet sich solange aus und kommt beim Schließen zurück |
 | in Librario: `hubSide.host`, `width(screenX, fertig)`, `popout(url)` | Spalte erkennen, Breite ziehen, in eigenem Fenster weiter |
+
+## KI für Apps (ab 2.11.0)
+
+Jede App kann eine KI-Funktion als freiwillige Funktion anbieten (`"optional": true` in `features.json`: bei der Installation nicht vorausgewählt, später unter „Funktionen“ zuschaltbar). Den API-Schlüssel (Claude oder OpenAI) trägt man einmal im HUB unter „Über“ → „KI-Assistent“ ein. Er wird mit Electron `safeStorage` verschlüsselt in `hub.json` gespeichert und verlässt den HUB nie: Apps schicken nur den Anfrage-Inhalt, der HUB setzt Modell, Schlüssel und Header selbst.
+
+| Schnittstelle | Zweck |
+|---|---|
+| `hubAI.status()` | `{ ready, provider, model }` |
+| `hubAI.request(id, provider, body)` | Anfrage an Claude (`/v1/messages`) oder OpenAI (`/v1/chat/completions`), Antwort als JSON |
+| `hubAI.abort(id)` | laufende Anfrage abbrechen |
+| `hubAI.openSettings()` | HUB-Fenster bei den KI-Einstellungen öffnen |
+| `hubAI.onChange(fn)` | Einstellungen wurden geändert |
+
+Das gemeinsame Panel (`features/ki/js/800-ki.js`, in jeder App gleich) zeigt den Chat und die Zugriffsstufe, die der Benutzer selbst wählt: **Nur Chat**, **Nur ansehen** (KI sieht den Inhalt), **Dokument bearbeiten** (KI darf alles im offenen Dokument erstellen und ändern, was ein Benutzer kann) und **Alle Dateien im Ordner** (zusätzlich Dateien im Ordner der App lesen, anlegen, ändern, löschen). Jede App liefert dazu ein Adapter-Skript mit ihren Werkzeugen. Jede Änderung der KI lässt sich mit „Rückgängig“ zurücknehmen. Öffnen: KI-Knopf neben dem App-Umschalter oder `Strg+Umschalt+K`.

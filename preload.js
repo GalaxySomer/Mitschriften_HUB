@@ -146,6 +146,16 @@ contextBridge.exposeInMainWorld("hubPass", {
   locate: () => kpc("pass:locate"),
   onState: fn => { const h = (e, v) => fn(v); ipcRenderer.on("pass:state", h); return () => ipcRenderer.removeListener("pass:state", h); }
 });
+// KI-Assistent (ab 2.11.0): Anbieter, Modell und Schlüssel stellt man im HUB ein; die App schickt nur den Inhalt der Anfrage.
+// request(id, provider, body) → { status, json, model }; body im Format des Anbieters (Anthropic Messages oder OpenAI Chat Completions), ohne model
+contextBridge.exposeInMainWorld("hubAI", {
+  version: 1,
+  status: () => { try { return ipcRenderer.sendSync("ai:status"); } catch (e) { return null; } },
+  request: (id, provider, body) => ipcRenderer.invoke("ai:request", String(id), String(provider), body).then(r => { if (r && r.ok) return r.v; const er = new Error((r && r.error) || "Fehler"); er.name = (r && r.name) || "Error"; throw er; }),
+  abort: id => ipcRenderer.send("ai:abort", String(id)),
+  openSettings: () => ipcRenderer.send("ai:openSettings"),
+  onChange: fn => { const h = (e, s) => fn(s); ipcRenderer.on("ai:changed", h); return () => ipcRenderer.removeListener("ai:changed", h); }
+});
 contextBridge.exposeInMainWorld("hubNav", {
   list: () => ipcRenderer.sendSync("nav:list"),
   open: id => ipcRenderer.send("nav:open", String(id))

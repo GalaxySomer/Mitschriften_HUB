@@ -293,7 +293,7 @@ ipcMain.handle("hub:chooseDir", async (e, id) => {
   return { ok: true, local: localInfo(id) };
 });
 ipcMain.handle("hub:openDir", (e, id) => { const d = installDir(id); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
-ipcMain.handle("hub:openUrl", (e, url) => { if (/^https:\/\/github\.com\//.test(url)) shell.openExternal(url); });
+ipcMain.handle("hub:openUrl", (e, url) => { if (/^https:\/\/github\.com\//.test(url) || Object.values(AI_PROVIDERS).some(p => p.keyUrl === url)) shell.openExternal(url); });
 // laufende Apps und Einstellungen des HUB
 ipcMain.handle("hub:running", () => [...runs.keys()]);
 ipcMain.handle("hub:focus", (e, id) => { const r = runs.get(id); if (r) focusWin(r.win); });
@@ -710,6 +710,95 @@ ipcMain.on("web:search", (e, q) => {
   const r = busDeliver(null, b.id, { topic: "web/search", data: { q, from: a ? a.name : "" }, from: a ? a.id : "hub", fromName: a ? a.name : "HUB" }, { launch: true, focus: true });
   if (!r.ok) shell.openExternal("https://duckduckgo.com/?q=" + encodeURIComponent(q));
 });
+/* ---------- KI für Apps (ab 2.11.0) ----------
+   Jede App kann das Feature „KI-Assistent“ installieren. Anbieter, Modell und API-Schlüssel stellt man einmal hier im HUB ein
+   (Über den HUB → KI-Assistent), der Schlüssel liegt verschlüsselt (safeStorage) in hub.json und verlässt den Hauptprozess nie:
+   Die App schickt nur den Inhalt der Anfrage, der HUB setzt Modell und Schlüssel ein und ruft den Anbieter auf. */
+const AI_PROVIDERS = {
+  claude: { name: "Claude (Anthropic)", short: "Claude", url: "https://api.anthropic.com/v1/messages", model: "claude-opus-5-5",
+    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"], keyUrl: "https://console.anthropic.com/settings/keys", keyHint: "sk-ant-…" },
+  openai: { name: "ChatGPT (OpenAI)", short: "ChatGPT", url: "https://api.openai.com/v1/chat/completions", model: "gpt-5",
+    models: ["gpt-5", "gpt-5-mini"], keyUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" }
+};
+// Modelle, die bei einer Ablehnung serverseitig auf ein anderes Modell ausweichen können
+const AI_FALLBACK = new Set(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"]);
+function aiCfg() { const c = cfg().ai || {}; return { provider: AI_PROVIDERS[c.provider] ? c.provider : "claude", models: c.models || {}, keys: c.keys || {} }; }
+function aiKey(p) {
+  const k = aiCfg().keys[p]; if (!k) return "";
+  try { return k.enc ? safeStorage.decryptString(Buffer.from(k.enc, "base64")) : String(k.plain || ""); } catch (e) { return ""; }
+}
+function aiModel(p) { return String(aiCfg().models[p] || AI_PROVIDERS[p].model).trim(); }
+function aiStatus(withProviders) {
+  const c = aiCfg(), P = AI_PROVIDERS[c.provider], key = aiKey(c.provider);
+  const s = { provider: c.provider, name: P.name, short: P.short, model: aiModel(c.provider), ready: !!key };
+  if (withProviders) s.providers = Object.entries(AI_PROVIDERS).map(([id, p]) => ({ id, name: p.name, model: aiModel(id), models: p.models, keyUrl: p.keyUrl, keyHint: p.keyHint,
+    hasKey: !!aiKey(id), keyEnd: aiKey(id) ? aiKey(id).slice(-4) : "" }));
+  return s;
+}
+function aiNotify() {
+  const s = aiStatus();
+  for (const r of runs.values()) if (!r.win.isDestroyed()) r.win.webContents.send("ai:changed", s);
+  for (const sd of sides.values()) if (!sd.view.webContents.isDestroyed()) sd.view.webContents.send("ai:changed", s);
+}
+const aiJobs = new Map();   // laufende Anfragen: id → AbortController
+async function aiFetch(provider, body, signal) {
+  const P = AI_PROVIDERS[provider], key = aiKey(provider);
+  if (!key) { const er = new Error("Im HUB ist noch kein API-Schlüssel für " + P.name + " eingetragen."); er.code = "NOKEY"; throw er; }
+  const b = Object.assign({}, body, { model: aiModel(provider) });
+  let headers;
+  if (provider === "claude") {
+    headers = { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2026-10-21" };
+    delete b.temperature; delete b.top_p; delete b.top_k;
+    if (AI_FALLBACK.has(b.model)) { b.fallbacks = "default"; headers["anthropic-beta"] = "server-side-fallback-2026-07-01"; }
+  } else headers = { "content-type": "application/json", authorization: "Bearer " + key };
+  const r = await net.fetch(P.url, { method: "POST", headers, body: JSON.stringify(b), signal, credentials: "omit", cache: "no-store" });
+  const json = await r.json().catch(() => ({}));
+  return { status: r.status, json, model: b.model };
+}
+const aiCaller = e => appOf(e.sender) || (sideOf(e.sender) ? { id: "side" } : null);
+ipcMain.on("ai:status", e => { e.returnValue = aiCaller(e) ? aiStatus() : null; });
+ipcMain.handle("ai:request", fsCall(async (e, id, provider, body) => {
+  if (!aiCaller(e)) throw new Error("Unbekannte App.");
+  if (!AI_PROVIDERS[provider]) throw new Error("Unbekannter Anbieter.");
+  if (provider !== aiCfg().provider) { const er = new Error("Der Anbieter wurde im HUB gewechselt. Bitte neu senden."); er.code = "PROVIDER"; throw er; }
+  if (!body || typeof body !== "object") throw new Error("Ungültige Anfrage.");
+  const ac = new AbortController(); id = String(id);
+  aiJobs.set(id, ac);
+  try { return await aiFetch(provider, body, ac.signal); }
+  catch (er) { if (er.name === "AbortError") er.message = "Abgebrochen."; throw er; }
+  finally { aiJobs.delete(id); }
+}));
+ipcMain.on("ai:abort", (e, id) => { const ac = aiJobs.get(String(id)); if (ac) ac.abort(); });
+ipcMain.on("ai:openSettings", () => showHub({ view: "about", section: "ai" }));
+// HUB-Oberfläche: Einstellungen
+ipcMain.handle("hub:ai", () => aiStatus(true));
+ipcMain.handle("hub:setAi", (e, p) => {
+  const c = aiCfg(), ai = { provider: c.provider, models: Object.assign({}, c.models), keys: Object.assign({}, c.keys) };
+  if (p.provider && AI_PROVIDERS[p.provider]) ai.provider = p.provider;
+  const prov = AI_PROVIDERS[p.for] ? p.for : ai.provider;
+  if (typeof p.model === "string") { const m = p.model.trim().slice(0, 100); if (m && m !== AI_PROVIDERS[prov].model) ai.models[prov] = m; else delete ai.models[prov]; }
+  if (typeof p.key === "string") {
+    const k = p.key.trim();
+    if (!k) delete ai.keys[prov];
+    else if (safeStorage.isEncryptionAvailable()) ai.keys[prov] = { enc: safeStorage.encryptString(k).toString("base64") };
+    else ai.keys[prov] = { plain: k };
+  }
+  setCfg({ ai });
+  aiNotify();
+  return aiStatus(true);
+});
+// kurze Probe-Anfrage, ob Schlüssel und Modell stimmen
+ipcMain.handle("hub:testAi", async () => {
+  const p = aiCfg().provider;
+  try {
+    const body = p === "claude" ? { max_tokens: 200, messages: [{ role: "user", content: "Antworte nur mit: OK" }], output_config: { effort: "low" } }
+      : { messages: [{ role: "user", content: "Antworte nur mit: OK" }] };
+    const r = await aiFetch(p, body);
+    if (r.status >= 200 && r.status < 300) return { ok: true, model: r.model };
+    return { ok: false, error: "Fehler " + r.status + (r.json && r.json.error && r.json.error.message ? ": " + r.json.error.message : "") };
+  } catch (er) { return { ok: false, error: er.message }; }
+});
+
 /* ---------- Passwörter über KeePassXC (ab 2.9.0) ----------
    Der HUB speichert keine Passwörter: KeePassXC (Open Source) verwaltet sie, der HUB vermittelt nur für Browser-Apps (lib/keepassxc.js). */
 let kpx = null;

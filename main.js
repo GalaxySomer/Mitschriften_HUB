@@ -947,10 +947,12 @@ ipcMain.handle("side:toggle", (e, o) => {
   const url = o && typeof o.url === "string" && /^https?:\/\//i.test(o.url) ? o.url : null;
   return sideOpen(win, a, url ? { topic: "web/open", data: { url, from: a.name }, from: a.id, fromName: a.name } : null);
 });
+// Apps, deren eigener Daneben-Knopf Librario schon anbietet: dort zeigt der HUB keinen eigenen Knopf neben dem App-Umschalter (ab 2.13.0)
+const SIDE_IN_APP = new Set(["skriva", "codia"]);
 ipcMain.on("side:info", e => {
   const win = BrowserWindow.fromWebContents(e.sender), a = appOf(e.sender), sd = win && win.webContents.id === e.sender.id ? sides.get(win.id) : null;
   const b = a && !a.browser ? browserFor(a) : null;
-  e.returnValue = { can: !!b, name: b ? b.name : "", open: !!sd && sd.wcId !== e.sender.id, w: sd ? sd.cur : 0 };
+  e.returnValue = { can: !!b, name: b ? b.name : "", open: !!sd && sd.wcId !== e.sender.id, w: sd ? sd.cur : 0, inApp: !!a && SIDE_IN_APP.has(a.id) };
 });
 // aus Librario daneben: schließen, Breite, in eigenem Fenster weiter
 const sideSelf = e => { const sd = sideOf(e.sender); return sd && sd.wcId === e.sender.id ? sd : null; };

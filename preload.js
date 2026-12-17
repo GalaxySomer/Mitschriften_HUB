@@ -226,7 +226,7 @@ function mountSwitcher() {
   web.className = "btn web"; web.hidden = true;
   web.innerHTML = '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="15" height="13" rx="2.5"/><path d="M10.5 2.5v13"/><circle cx="13.5" cy="7" r=".9" fill="currentColor" stroke="none"/><path d="M12 10h3M12 12h3"/></svg>';
   root.appendChild(web);
-  const webSync = () => { let i = { can: false, open: false }; try { i = ipcRenderer.sendSync("side:info"); } catch (e) {} web.hidden = !i.can; web.classList.toggle("on", !!i.open);
+  const webSync = () => { let i = { can: false, open: false }; try { i = ipcRenderer.sendSync("side:info"); } catch (e) {} web.hidden = !i.can || !!i.inApp; web.classList.toggle("on", !!i.open);
     web.title = (i.open ? i.name + " daneben schließen" : (i.name || "Librario") + " daneben öffnen") + " (Strg+Umschalt+L)"; };
   web.onclick = e => { e.stopPropagation(); ipcRenderer.invoke("side:toggle", {}).then(r => { if (r && r.error) alertBox(r.error); webSync(); }); };
   const alertBox = m => { try { ipcRenderer.sendSync("alert", m); } catch (e) {} };

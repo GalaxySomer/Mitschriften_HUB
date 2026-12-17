@@ -14,6 +14,7 @@ const { withDeps, dependents } = require("./lib/assemble");
 const selfUpdate = require("./lib/selfupdate");
 const Catalog = require("./lib/catalog");
 const Req = require("./lib/requires");
+const { Shortcuts, fromArgv } = require("./lib/shortcuts");
 
 const HUB_VERSION = require("./package.json").version;
 const BUNDLED = require("./apps.json");       // mitgelieferter App-Katalog (Ersatz ohne Internet)
@@ -21,6 +22,7 @@ let APPS = Catalog.merge(BUNDLED, []);        // Apps, die der HUB kennt (nach d
 const appById = id => APPS.find(a => a.id === id);
 const hostOf = a => a.host || a.id;            // Adresse app://<host>/ (Skriva behält „mitschriften“, damit gespeicherte Daten bleiben)
 const startHidden = process.argv.includes("--hidden");   // Autostart mit Windows: nur im Infobereich
+const openArg = fromArgv(process.argv);                 // Verknüpfung einer App (Startmenü/Desktop): HUB unsichtbar, nur die App öffnen
 
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 // Datenordner wie beim bisherigen Programm: Einstellungen und „im Browser“ gespeicherte Mitschriften bleiben erhalten
@@ -119,7 +121,7 @@ function showHub(goto) {
   if (goto) { const go = () => send("hub:goto", goto); if (hubWin.webContents.isLoading()) hubWin.webContents.once("did-finish-load", go); else go(); }
 }
 // ohne Hintergrundbetrieb: beenden, sobald kein Fenster mehr offen ist
-function maybeQuit() { if (!bg() && !hubWin && !runs.size) app.quit(); }
+function maybeQuit() { if (!bg() && (!hubWin || !hubWin.isVisible()) && !runs.size) app.quit(); }
 
 /* ---------- Infobereich (Tray) ---------- */
 function autostart() { try { return app.getLoginItemSettings({ path: hubExe() || process.execPath, args: ["--hidden"] }).openAtLogin; } catch (e) { return false; } }
@@ -165,7 +167,7 @@ function quitApp(id) { const r = runs.get(id); if (r && !r.win.isDestroyed()) r.
 function quitAll() { quitting = true; app.quit(); }
 const navChanged = () => { for (const r of runs.values()) if (r.win && !r.win.isDestroyed()) r.win.webContents.send("nav:changed"); };
 function broadcastRunning() { send("hub:running", [...runs.keys()]); updateTray(); navChanged(); }
-const prefsNow = () => ({ background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32", desktopLink: hasDesktopLink(), canLink: canLink() });
+const prefsNow = () => ({ background: bg(), hideOnLaunch: hideOnLaunch(), autostart: autostart(), canAutostart: process.platform === "win32", desktopLink: hasDesktopLink(), canLink: canLink(), startMenu: startMenu() });
 const sendPrefs = () => send("hub:prefs", prefsNow());
 
 /* ---------- Schnittstelle für die HUB-Oberfläche ---------- */
@@ -204,7 +206,7 @@ function refreshCatalog() {
       fs.mkdirSync(path.dirname(catalogFile()), { recursive: true });
       fs.writeFileSync(catalogFile(), JSON.stringify(list, null, 1));
       const changed = before !== JSON.stringify(APPS);
-      if (changed) updateTray();
+      if (changed) { updateTray(); syncLinks(); }
       return { ok: true, changed };
     } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
     finally { catalogRun = null; }
@@ -270,7 +272,7 @@ ipcMain.handle("hub:apply", async (e, { id, mode, features, withApps }) => {
   } catch (err) {
     const extra = err instanceof Stop ? { needHub: err.needHub, needs: err.needs, running: err.running, runId: err.runId } : {};
     return Object.assign({ ok: false, error: String(err && err.message || err), local: localInfo(id) }, extra);
-  } finally { busy = false; updateTray(); }
+  } finally { busy = false; updateTray(); syncLinks(); }
 });
 ipcMain.handle("hub:uninstall", async (e, id) => {
   const a = appById(id);
@@ -282,7 +284,8 @@ ipcMain.handle("hub:uninstall", async (e, id) => {
       "Entfernt werden nur die Programmdateien. Deine Mitschriften, Ordner und Einstellungen bleiben erhalten." });
   if (r !== 0) return { ok: false, cancelled: true };
   inst(id).uninstallAll();
-  updateTray();
+  links.setDesk(a, appIcon(a), false);
+  updateTray(); syncLinks();
   return { ok: true, local: localInfo(id) };
 });
 ipcMain.handle("hub:chooseDir", async (e, id) => {
@@ -310,6 +313,7 @@ ipcMain.handle("hub:setPrefs", (e, p) => {
   if ("hideOnLaunch" in p) setCfg({ hideOnLaunch: !!p.hideOnLaunch });
   if ("autostart" in p) setAutostart(p.autostart);
   if ("desktopLink" in p) setDesktopLink(p.desktopLink);
+  if ("startMenu" in p) { setCfg({ startMenu: !!p.startMenu }); syncLinks(); }
   updateTray();
   return prefsNow();
 });
@@ -353,6 +357,38 @@ function setDesktopLink(on) {
   return true;
 }
 const hasDesktopLink = () => { const lnk = desktopLink(); return !!lnk && fs.existsSync(lnk); };
+/* ---------- Apps einzeln starten (ab 2.12.0) ----------
+   Jede installierte App bekommt eine eigene Verknüpfung im Startmenü (findet man über die Windows-Suche) und auf Wunsch
+   auf dem Desktop. Sie startet HUB.exe mit --hub-open=<id>: Läuft der HUB schon, öffnet er nur die App (second-instance),
+   sonst startet er unsichtbar im Infobereich und öffnet sie. Passwortschutz, Reparieren usw. laufen wie beim Öffnen im HUB.
+   Die App-Fenster bekommen eine eigene AppUserModelID, damit sie in der Taskleiste als eigene App erscheinen und
+   „An Taskleiste anheften“ die App startet. */
+const startMenu = () => cfg().startMenu !== false;
+const startMenuDir = () => path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+const links = new Shortcuts({ shell, nativeImage, startMenuDir: startMenuDir(), desktopDir: (() => { try { return app.getPath("desktop"); } catch (e) { return null; } })(),
+  iconDir: path.join(localBase(), "HUB", "icons"), exe: hubExe });
+// HUB selbst steht auch im Startmenü
+function syncHubStart() {
+  const lnk = path.join(startMenuDir(), "HUB.lnk"), exe = hubExe();
+  try {
+    if (!startMenu()) { if (fs.existsSync(lnk) && /HUB/i.test(path.basename(shell.readShortcutLink(lnk).target || "")) && !shell.readShortcutLink(lnk).args) fs.unlinkSync(lnk); return; }
+    fs.mkdirSync(path.dirname(lnk), { recursive: true });
+    shell.writeShortcutLink(lnk, "create", { target: exe, cwd: path.dirname(exe), description: "HUB – deine Apps", icon: exe, iconIndex: 0, appUserModelId: "de.hub.launcher" });
+  } catch (e) {}
+}
+function syncLinks() {
+  if (!links.ok) return;
+  syncHubStart();
+  links.sync(APPS.map(a => ({ app: a, installed: inst2(a.id), png: appIcon(a), desktop: !!appCfg(a.id).desktopLink })), startMenu());
+}
+// Fenster einer App als eigene App in der Taskleiste (Symbol, Anheften, Neustart über die Verknüpfung)
+function setWinApp(w, a) { if (links.ok && w && !w.isDestroyed()) try { w.setAppDetails(links.details(a, appIcon(a))); } catch (e) {} }
+// App über ihre Verknüpfung öffnen
+function openApp(id) {
+  if (!appById(id)) return showHub();
+  const go = () => trayOpen(id);
+  if (app.isReady()) go(); else app.whenReady().then(go);
+}
 const HUB_REPO = require("./package.json").hubRepo;
 let selfInfo = null;
 ipcMain.handle("hub:selfCheck", async () => {
@@ -419,7 +455,15 @@ function checkPw(id, pw) {
   if (t.n >= 5) { t.until = Date.now() + 30000; t.n = 0; return { ok: false, wrong: true, wait: 30 }; }
   return { ok: false, wrong: true };
 }
-ipcMain.handle("hub:settings", (e, id) => { const c = appCfg(id); return { design: c.design === "modern" ? "modern" : "classic", password: !!c.pw, options: appOptions(id) }; });
+ipcMain.handle("hub:settings", (e, id) => { const c = appCfg(id); return { design: c.design === "modern" ? "modern" : "classic", password: !!c.pw, options: appOptions(id), desktopLink: !!appById(id) && links.hasDesk(appById(id)), canLink: links.ok }; });
+// Verknüpfung dieser App auf dem Desktop (ab 2.12.0)
+ipcMain.handle("hub:setAppLink", (e, id, on) => {
+  if (!appById(id)) return { ok: false };
+  const a = appById(id);
+  setAppCfg(id, { desktopLink: on ? true : null });
+  links.setDesk(a, appIcon(a), !!on);
+  return { ok: true, desktopLink: links.hasDesk(a) };
+});
 /* ---------- Eigene Einstellungen einer App (ab 2.5.1) ----------
    Eine App beschreibt sie in features.json unter "settings" (→ Manifest): [{ id, title, desc, default, choices: [{ id, name, desc, preview }] }].
    Der HUB zeigt sie unter Einstellungen, speichert die Wahl in hub.json (apps.<id>.options) und gibt sie der App über hubApp. */
@@ -955,6 +999,7 @@ function showSplash(a, st) {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const logo = iconUrl(a);
   sp.loadFile(path.join(__dirname, "splash.html"), { query: { name: a.name, tag: a.tagline, v: st.version, repo: a.repo, logo, hub: HUB_VERSION, color: a.color || "", color2: a.color2 || "" } });
+  setWinApp(sp, a);
   sp.once("ready-to-show", () => sp.show());
   return sp;
 }
@@ -1004,6 +1049,7 @@ function createAppWindow(a, onReady) {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: true, additionalArguments: ["--hub-app=" + a.id],
       webviewTag: !!a.browser }
   });
+  setWinApp(win, a);
   if (a.browser) webHost(win.webContents, a);
   else sideWire(win);
   const wcId = win.webContents.id;
@@ -1019,7 +1065,7 @@ function createAppWindow(a, onReady) {
     broadcastRunning();
     maybeQuit();
   });
-  win.webContents.on("did-create-window", child => { const cid = child.webContents.id; wcApp.set(cid, a.id); child.on("closed", () => wcApp.delete(cid)); });
+  win.webContents.on("did-create-window", child => { const cid = child.webContents.id; wcApp.set(cid, a.id); setWinApp(child, a); child.on("closed", () => wcApp.delete(cid)); });
   // nur ein Neuladen der Seite selbst (nicht ein iframe darin) macht die App wieder „nicht bereit“
   win.webContents.on("did-start-navigation", (e, url, inPlace, isMain) => {
     const main = e && typeof e.isMainFrame === "boolean" ? e.isMainFrame : isMain, same = e && typeof e.isSameDocument === "boolean" ? e.isSameDocument : inPlace;
@@ -1412,7 +1458,8 @@ ipcMain.handle("avr-flash", async (event, o) => {
 });
 
 // HUB.exe erneut gestartet: den laufenden HUB zeigen statt einen zweiten zu öffnen
-app.on("second-instance", () => showHub());
+// Mit --hub-open=<id> (Verknüpfung einer App im Startmenü oder auf dem Desktop) nur diese App öffnen
+app.on("second-instance", (e, argv) => { const id = fromArgv(argv); if (id) openApp(id); else showHub(); });
 app.on("before-quit", () => { quitting = true; if (kpx) kpx.stop(); });
 app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: "Ansicht", submenu: [
@@ -1430,7 +1477,9 @@ app.whenReady().then(() => {
   // Verknüpfung auf den aktuellen Ort von HUB.exe zeigen lassen
   if (cfg().desktopLink && canLink() && hasDesktopLink()) writeDesktopLink();
   createTray();
-  createHub(!startHidden);
+  createHub(!startHidden && !openArg);
+  syncLinks();
+  if (openArg) openApp(openArg);
   if (process.argv.includes("--after-update=failed")) setTimeout(() => { const o = { type: "warning", title: "HUB", message: "Das HUB-Update ließ sich nicht einspielen.", detail: "Die HUB.exe in " + path.dirname(hubExe() || "") + " war gesperrt. Unter „Updates“ kannst du es noch einmal versuchen oder die neue HUB.exe von der Release-Seite laden." }; (hubWin && !hubWin.isDestroyed() ? dialog.showMessageBox(hubWin, o) : dialog.showMessageBox(o)).catch(() => {}); }, 1500);
 });
 // Fenster zu: im Hintergrund weiterlaufen (Infobereich), sonst beenden

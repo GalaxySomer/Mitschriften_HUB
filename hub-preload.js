@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("hub", {
   ai: () => ipcRenderer.invoke("hub:ai"),
   setAi: p => ipcRenderer.invoke("hub:setAi", p),
   testAi: () => ipcRenderer.invoke("hub:testAi"),
+  setAppLink: (id, on) => ipcRenderer.invoke("hub:setAppLink", id, on),
   setPassword: (id, oldPw, newPw) => ipcRenderer.invoke("hub:setPassword", id, oldPw, newPw),
   selfCheck: () => ipcRenderer.invoke("hub:selfCheck"),
   selfInstall: () => ipcRenderer.invoke("hub:selfInstall"),

@@ -127,6 +127,18 @@ Unter „Über den HUB“ oder im Infobereich lässt sich eine Verknüpfung `HUB
 Das Selbst-Update ersetzt HUB.exe an derselben Stelle, und bei jedem Start frischt der HUB die Verknüpfung auf (falls HUB.exe
 verschoben wurde). Läuft der HUB schon, holt ein Doppelklick den laufenden HUB nach vorne.
 
+## Apps einzeln starten (ab 2.12.0)
+
+Jede installierte App steht mit eigenem Eintrag im Startmenü (auch der HUB selbst), also auch in der Windows-Suche. Unter **App → Einstellungen → Verknüpfung** lässt sich zusätzlich eine Verknüpfung auf dem Desktop anlegen; eigene Verknüpfungen (z. B. aus dem Startmenü auf den Desktop gezogen) funktionieren genauso.
+
+Alle diese Verknüpfungen starten `HUB.exe --hub-open=<id>`. Ohne HUB öffnet sich keine App. Läuft der HUB schon, öffnet er nur die App. Sonst startet er unsichtbar im Infobereich und öffnet sie. Prüfsummen, „Reparieren“ und Passwortabfrage laufen wie beim Öffnen im HUB.
+
+- Umgesetzt in `lib/shortcuts.js` (Verknüpfungen, ICO aus dem App-Symbol unter `%LOCALAPPDATA%\HUB\icons`) und in `main.js` („Apps einzeln starten“).
+- Der HUB frischt die Einträge bei jedem Start, nach Installieren/Deinstallieren und bei einem neuen Katalog auf (HUB.exe verschoben, App umbenannt). Fremde Verknüpfungen gleichen Namens fasst er nicht an. Auf dem Desktop frischt er nur auf, was schon da ist, und löscht nur beim Abwählen oder Deinstallieren.
+- Abschalten: **Über den HUB → Apps im Startmenü**.
+- App-Fenster bekommen die AppUserModelID `de.hub.app.<id>`. So erscheinen sie in der Taskleiste als eigene App, und **An Taskleiste anheften** startet später die App über den HUB.
+- Ohne Hintergrundbetrieb beendet sich ein so gestarteter HUB, sobald die App geschlossen wird.
+
 ## Ordnerzugriff für Apps
 
 Apps arbeiten nicht mit der Ordnerauswahl des Browsers (die nach jedem Neustart erneut um Erlaubnis bittet), sondern über

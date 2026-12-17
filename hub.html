@@ -306,6 +306,7 @@
       <label class="pref"><input type="checkbox" data-pref="background"><span><b>Im Hintergrund weiterlaufen</b><small>Beim Schließen verschwindet der HUB in den Infobereich (unten rechts neben der Uhr), wie bei Steam. Dort startest du Apps oder beendest den HUB.</small></span></label>
       <label class="pref"><input type="checkbox" data-pref="hideOnLaunch"><span><b>Beim Starten einer App ausblenden</b><small>Der HUB macht Platz, sobald eine App geöffnet ist, und erscheint wieder mit einem Klick auf sein Symbol.</small></span></label>
       <label class="pref" id="prefAuto"><input type="checkbox" data-pref="autostart"><span><b>Mit Windows starten</b><small>Der HUB startet unauffällig im Infobereich und sucht nach Updates.</small></span></label>
+      <label class="pref" id="prefStart"><input type="checkbox" data-pref="startMenu"><span><b>Apps im Startmenü</b><small>Jede installierte App bekommt einen eigenen Eintrag im Startmenü und lässt sich über die Windows-Suche öffnen. Der HUB startet dabei unsichtbar im Hintergrund mit.</small></span></label>
       <label class="pref" id="prefLink"><input type="checkbox" data-pref="desktopLink"><span><b>Verknüpfung auf dem Desktop</b><small>Öffnet den HUB, auch wenn er schon im Hintergrund läuft. Bleibt nach Updates gültig.</small></span></label>
     </div>
     <h2 class="sec" id="aiSec">KI-Assistent</h2>
@@ -350,6 +351,11 @@
         <div class="msg" id="dsgMsg"></div>
       </div>
       <div id="appOpts"></div>
+      <div class="set-card" id="linkCard" hidden>
+        <h3>Verknüpfung</h3><p>Öffnet die App direkt, ohne den Umweg über den HUB. Der HUB läuft dabei unsichtbar im Hintergrund mit.</p>
+        <label class="pref"><input type="checkbox" id="appDesk"><span><b>Auf dem Desktop</b><small id="appDeskTxt"></small></span></label>
+        <div class="msg" id="linkMsg"></div>
+      </div>
       <div class="set-card">
         <h3>Passwortschutz</h3><p>Die App öffnet sich erst, wenn das Passwort eingegeben wurde.</p>
         <div id="pwState" class="switch"></div>
@@ -661,6 +667,9 @@ function renderSettings(a) {
   if (!i) $("dsgMsg").textContent = "Erst installieren, dann lässt sich das Design wählen.";
   else if (!$("dsgMsg").dataset.keep) $("dsgMsg").textContent = "";
   renderOpts(a, s);
+  $("linkCard").hidden = !(i && s.canLink);
+  $("appDesk").checked = !!s.desktopLink;
+  $("appDeskTxt").textContent = "Im Startmenü steht " + a.name + " " + (PREFS.startMenu === false ? "nicht (siehe „Über den HUB“)" : "schon, du findest es über die Windows-Suche") + ". Eigene Verknüpfungen (z. B. aus dem Startmenü auf den Desktop gezogen) funktionieren genauso.";
   $("pwState").innerHTML = s.password ? "🔒 Passwortschutz ist an" : "🔓 Kein Passwort";
   $("pwOld").hidden = !(s.password && (pwMode === "change" || pwMode === "remove"));
   $("pwNewRow").hidden = !(pwMode === "set" || pwMode === "change");
@@ -700,6 +709,13 @@ $("appOpts").addEventListener("click", async e => {
   S[a.id].options = r.options; render();
   const m = document.querySelector('[data-optmsg="' + b.dataset.opt + '"]');
   if (m) { m.className = "msg ok"; m.textContent = RUN.has(a.id) ? "Gespeichert und in " + a.name + " sofort umgestellt." : "Gespeichert. Gilt beim nächsten Öffnen von " + a.name + "."; }
+});
+$("appDesk").addEventListener("change", async e => {
+  const a = A(cur), r = await hub.setAppLink(a.id, e.target.checked), m = $("linkMsg");
+  S[a.id].desktopLink = !!(r && r.desktopLink);
+  m.className = "msg " + (r && r.ok && S[a.id].desktopLink === e.target.checked ? "ok" : "err");
+  m.textContent = !r || !r.ok || S[a.id].desktopLink !== e.target.checked ? "Das hat nicht geklappt." : S[a.id].desktopLink ? "Verknüpfung „" + a.name + "“ liegt auf dem Desktop." : "Verknüpfung entfernt.";
+  render();
 });
 $("pwActs").addEventListener("click", async e => {
   const b = e.target.closest("[data-pw]"); if (!b) return;
@@ -834,6 +850,7 @@ function renderPrefs() {
   document.querySelectorAll("[data-pref]").forEach(i => { i.checked = !!PREFS[i.dataset.pref]; });
   $("prefAuto").hidden = !PREFS.canAutostart;
   $("prefLink").hidden = !PREFS.canLink;
+  $("prefStart").hidden = !PREFS.canLink;
 }
 hub.onPrefs(p => { PREFS = p; renderPrefs(); });
 $("prefsCard").addEventListener("change", async e => { const k = e.target.dataset.pref; if (!k) return; PREFS = await hub.setPrefs({ [k]: e.target.checked }); renderPrefs(); });

@@ -247,7 +247,7 @@ Downloads laden zuerst in einen Zwischenordner (`userData/web-downloads`), der H
 
 ## Librario daneben (ab 2.10.0)
 
-Wie eine PDF oder Mitschrift daneben lässt sich Librario in jeder anderen App als Spalte rechts öffnen: Knopf neben dem App-Umschalter, `Strg+Umschalt+L` oder (Skriva, Codia) über die eigene Daneben-Auswahl. Der HUB legt dafür eine `WebContentsView` mit Librario (`index.html?side=<App>`) über den rechten Rand und lässt die App zusammenrücken (`body` wird schmaler, `innerWidth` passt sich an). „Im Internet suchen“ und Links aus der App landen dann in der Spalte statt im eigenen Librario-Fenster.
+Wie eine PDF oder Mitschrift daneben lässt sich Librario in jeder anderen App als Spalte rechts öffnen: in Skriva und Codia über die eigene Daneben-Auswahl, in den anderen Apps über den Knopf neben dem App-Umschalter, überall mit `Strg+Umschalt+L`. Wo die App Librario selbst anbietet (Skriva, Codia, Liste `SIDE_IN_APP` in main.js), blendet der HUB seinen Knopf ab 2.13.0 aus. Der HUB legt dafür eine `WebContentsView` mit Librario (`index.html?side=<App>`) über den rechten Rand und lässt die App zusammenrücken (`body` wird schmaler, `innerWidth` passt sich an). „Im Internet suchen“ und Links aus der App landen dann in der Spalte statt im eigenen Librario-Fenster.
 
 | Schnittstelle | Zweck |
 |---|---|

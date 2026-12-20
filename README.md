@@ -262,8 +262,8 @@ Jede App kann eine KI-Funktion als freiwillige Funktion anbieten (`"optional": t
 
 | Schnittstelle | Zweck |
 |---|---|
-| `hubAI.status()` | `{ ready, provider, model }` |
-| `hubAI.request(id, provider, body)` | Anfrage an Claude (`/v1/messages`) oder OpenAI (`/v1/chat/completions`), Antwort als JSON |
+| `hubAI.status()` | `{ ready, provider, model, openaiApi }` (`openaiApi: "responses"` ab 2.14.0) |
+| `hubAI.request(id, provider, body)` | Anfrage an Claude (`/v1/messages`) oder OpenAI (ab 2.14.0 `/v1/responses`, wenn der Body `input` enthält, sonst `/v1/chat/completions`), Antwort als JSON |
 | `hubAI.abort(id)` | laufende Anfrage abbrechen |
 | `hubAI.openSettings()` | HUB-Fenster bei den KI-Einstellungen öffnen |
 | `hubAI.onChange(fn)` | Einstellungen wurden geändert |

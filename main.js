@@ -761,7 +761,7 @@ ipcMain.on("web:search", (e, q) => {
 const AI_PROVIDERS = {
   claude: { name: "Claude (Anthropic)", short: "Claude", url: "https://api.anthropic.com/v1/messages", model: "claude-opus-5-5",
     models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"], keyUrl: "https://console.anthropic.com/settings/keys", keyHint: "sk-ant-…" },
-  openai: { name: "ChatGPT (OpenAI)", short: "ChatGPT", url: "https://api.openai.com/v1/chat/completions", model: "gpt-5",
+  openai: { name: "ChatGPT (OpenAI)", short: "ChatGPT", url: "https://api.openai.com/v1/responses", model: "gpt-5",
     models: ["gpt-5", "gpt-5-mini"], keyUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" }
 };
 // Modelle, die bei einer Ablehnung serverseitig auf ein anderes Modell ausweichen können
@@ -774,7 +774,7 @@ function aiKey(p) {
 function aiModel(p) { return String(aiCfg().models[p] || AI_PROVIDERS[p].model).trim(); }
 function aiStatus(withProviders) {
   const c = aiCfg(), P = AI_PROVIDERS[c.provider], key = aiKey(c.provider);
-  const s = { provider: c.provider, name: P.name, short: P.short, model: aiModel(c.provider), ready: !!key };
+  const s = { provider: c.provider, name: P.name, short: P.short, model: aiModel(c.provider), ready: !!key, openaiApi: "responses" };
   if (withProviders) s.providers = Object.entries(AI_PROVIDERS).map(([id, p]) => ({ id, name: p.name, model: aiModel(id), models: p.models, keyUrl: p.keyUrl, keyHint: p.keyHint,
     hasKey: !!aiKey(id), keyEnd: aiKey(id) ? aiKey(id).slice(-4) : "" }));
   return s;
@@ -795,7 +795,9 @@ async function aiFetch(provider, body, signal) {
     delete b.temperature; delete b.top_p; delete b.top_k;
     if (AI_FALLBACK.has(b.model)) { b.fallbacks = "default"; headers["anthropic-beta"] = "server-side-fallback-2026-07-01"; }
   } else headers = { "content-type": "application/json", authorization: "Bearer " + key };
-  const r = await net.fetch(P.url, { method: "POST", headers, body: JSON.stringify(b), signal, credentials: "omit", cache: "no-store" });
+  // OpenAI: Apps ab Version mit „openaiApi“ schicken Responses-Anfragen (input), ältere noch chat/completions (messages)
+  const url = provider === "openai" && !("input" in b) ? "https://api.openai.com/v1/chat/completions" : P.url;
+  const r = await net.fetch(url, { method: "POST", headers, body: JSON.stringify(b), signal, credentials: "omit", cache: "no-store" });
   const json = await r.json().catch(() => ({}));
   return { status: r.status, json, model: b.model };
 }
@@ -836,7 +838,7 @@ ipcMain.handle("hub:testAi", async () => {
   const p = aiCfg().provider;
   try {
     const body = p === "claude" ? { max_tokens: 200, messages: [{ role: "user", content: "Antworte nur mit: OK" }], output_config: { effort: "low" } }
-      : { messages: [{ role: "user", content: "Antworte nur mit: OK" }] };
+      : { input: "Antworte nur mit: OK", store: false, max_output_tokens: 200, reasoning: { effort: "low" } };
     const r = await aiFetch(p, body);
     if (r.status >= 200 && r.status < 300) return { ok: true, model: r.model };
     return { ok: false, error: "Fehler " + r.status + (r.json && r.json.error && r.json.error.message ? ": " + r.json.error.message : "") };
